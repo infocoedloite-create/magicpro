@@ -99,8 +99,9 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
     pool.cfg.session_secret = pool.cfg.session_secret or S.session_secret
     pool.cost_cb = lambda usd, secs: db.add_gpu_cost(usd, secs)
     gg = google or webauth.Google(S.google_client_id, S.google_client_secret, f"{S.site_url}/auth/callback")
-    rp = razorpay or paymod.Razorpay(os.environ.get("RAZORPAY_KEY_ID", ""), os.environ.get("RAZORPAY_KEY_SECRET", ""),
-                                     os.environ.get("RAZORPAY_WEBHOOK_SECRET", ""))
+    # values pasted into Secret Manager often end in a newline: trim, or Razorpay rejects the key
+    rp = razorpay or paymod.Razorpay(*(os.environ.get(k, "").strip() for k in
+                                       ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET")))
     db.seed_packages(paymod.load_packs())          # first run only: PACKS env (or the placeholders) become packages
     cookies = webauth.Signer(S.session_secret or "dev-only-secret", "cookie")
     oauth_state = webauth.Signer(S.session_secret or "dev-only-secret", "oauth")
