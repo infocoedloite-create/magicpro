@@ -135,13 +135,18 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
     def cph():
         return float(db.get_limits().get("credits_per_hour") or 0)
 
+    def packs_for(user):
+        """Packages on sale to this person: "admins only" packages (e.g. a small test purchase) only for admins."""
+        return [p for p in db.list_packages(enabled_only=True) if not p.get("admin_only") or is_admin(user)]
+
     def page(name, request, **ctx):
         user = current(request)
-        packs = db.list_packages(enabled_only=True)
+        packs = packs_for(user)
+        public = [p for p in packs if not p.get("admin_only")]
         rate = cph()
         html = jenv.get_template(name).render(S=S, user=user, is_admin=is_admin(user), packs=packs, cph=rate,
                                               fmt=lambda sec: fmt_balance(sec, rate), ist=ist,
-                                              min_price=min((p["price_inr"] for p in packs), default=0),
+                                              min_price=min((p["price_inr"] for p in public), default=0),
                                               test_mode=not rp.live, **ctx)
         return HTMLResponse(html)
 
@@ -301,7 +306,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
                 "blocked": bool(u.get("disabled")), "admin": is_admin(u),
                 "daily_left": None if left is None else hms(left),
                 "expiring": [{"hours": round(x["left"] / 3600, 2), "expires": x["exp"]} for x in u.get("lots", [])],
-                "packs": [pack_view(p, rate) for p in db.list_packages(enabled_only=True)],
+                "packs": [pack_view(p, rate) for p in packs_for(u)],
                 "sessions": [{"started": s["started"], "used_s": int(s.get("charged_s", 0)), "used": hms(s.get("charged_s", 0))} for s in sessions],
                 "ledger": [{"t": r["t"], "kind": r["kind"], "hours": round(r["seconds"] / 3600, 2), "note": r.get("note", ""),
                             "credits": credits(r["seconds"], rate) if rate else None}
@@ -407,7 +412,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
     @app.post("/api/pay/order")
     async def pay_order(request: Request, body: dict = Body(...)):
         u = await run_in_threadpool(need_user, request)
-        packs = await run_in_threadpool(db.list_packages, True)
+        packs = await run_in_threadpool(packs_for, u)
         pack = next((p for p in packs if p["id"] == body.get("pack")), None)
         if not pack:
             raise HTTPException(400, "That package is not on sale.")

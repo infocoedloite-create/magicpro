@@ -132,6 +132,7 @@
     const price = inp("price_inr", { type: "number", step: "1", min: "1", "aria-label": "Price in rupees" });
     const valid = inp("validity_days", { type: "number", step: "1", min: "1", placeholder: "no expiry", "aria-label": "Use within days" });
     const popular = el("input", { type: "checkbox", checked: !!p.popular, "aria-label": "Popular badge" });
+    const adminOnly = el("input", { type: "checkbox", checked: !!p.admin_only, "aria-label": "Admins only", title: "Only admins see and can buy it (for test purchases)" });
     const enabled = el("input", { type: "checkbox", checked: p.enabled !== false, "aria-label": "On sale" });
     const move = (d) => btn(d < 0 ? "↑" : "↓", "ghost", async () => {
       const ids = packages.map((x) => x.id); const j = i + d;
@@ -142,10 +143,10 @@
     const up = move(-1); up.setAttribute("aria-label", "Move up"); const down = move(1); down.setAttribute("aria-label", "Move down");
     const save = btn(p.id ? "Save" : "Create", "primary", async () => {
       await call("/api/admin/packages", { ...(p.id ? { id: p.id } : {}), name: name.value, hours: hours.value, price_inr: price.value,
-        validity_days: valid.value || null, popular: popular.checked, enabled: enabled.checked });
+        validity_days: valid.value || null, popular: popular.checked, admin_only: adminOnly.checked, enabled: enabled.checked });
       msg(`Package "${name.value}" saved.`); loadPackages();
     });
-    return el("tr", {}, td(el("div", { className: "move" }, up, down)), td(name), td(hours), td(cr), td(price), td(valid), td(popular), td(enabled), td(save));
+    return el("tr", {}, td(el("div", { className: "move" }, up, down)), td(name), td(hours), td(cr), td(price), td(valid), td(popular), td(adminOnly), td(enabled), td(save));
   }
   $("#pkg-add").addEventListener("click", () => {
     const p = { name: "", hours: 1, price_inr: "", enabled: false };

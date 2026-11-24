@@ -373,6 +373,25 @@ def test_auto_stop_after_use():
     assert "grace 300s" in wd.tick(0, 0, False, 0)[0]
 
 
+
+def test_admin_only_package():
+    """A small test purchase for admins: never on the public page, not buyable by customers."""
+    app, db, pool, _ = build()
+    owner, user = clients(app)
+    t = owner.post("/api/admin/packages", json={"name": "Test purchase", "hours": 0.25, "price_inr": 2, "enabled": True,
+                                                "admin_only": True}).json()
+    assert t["admin_only"] is True
+    home = TestClient(app, base_url=SITE).get("/").text
+    assert "Test purchase" not in home and "from ₹2<" not in home and "₹499" in home      # public price unchanged
+    assert "Test purchase" not in user.get("/app").text
+    assert all(p["id"] != t["id"] for p in user.get("/api/me").json()["packs"])
+    assert user.post("/api/pay/order", json={"pack": t["id"]}).status_code == 400
+    assert any(p["id"] == t["id"] for p in owner.get("/api/me").json()["packs"])
+    assert "Test purchase" in owner.get("/app").text
+    o = owner.post("/api/pay/order", json={"pack": t["id"]}).json()
+    assert o["amount"] == 200                                            # Rs 2 in paise
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

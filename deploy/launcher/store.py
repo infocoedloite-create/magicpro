@@ -668,7 +668,7 @@ def _clean_package(p):
         out["validity_days"] = int(vd) if vd not in (None, "", 0, "0") else None
         if out["validity_days"] is not None and not 1 <= out["validity_days"] <= 3650:
             raise StoreError("Validity must be 1-3650 days, or empty for no expiry.")
-    for k in ("enabled", "popular"):
+    for k in ("enabled", "popular", "admin_only"):
         if k in p:
             out[k] = bool(p[k])
     if "position" in p:
