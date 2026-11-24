@@ -541,12 +541,52 @@ class Store:
                 raise StoreError("This link has expired.")
             if st == "upcoming":
                 raise StoreError("not yet")
-            if not x.get("device"):
-                x["device"], x["used_at"] = device, now
+            if float(x.get("price_inr") or 0) > 0 and not x.get("paid"):
+                raise StoreError("pay first")
+            changed = False
+            if not x.get("device"):        # a paid link is already bound to the browser that paid
+                x["device"], changed = device, True
+            if not x.get("used_at"):
+                x["used_at"], changed = now, True
                 if x["mode"] == "duration":
                     x["start"], x["end"] = now, now + float(x["duration_s"])
+            if changed:
                 v.set("passes", pid, x)
             return x
+        return self.b.run(fn)
+
+    def pay_pass_order(self, order_id, payment_id, amount=None):
+        """A studio link paid for: mark it paid and bind it to the browser that paid, once. -> (applied, pass)"""
+        now = self.clock()
+
+        def fn(v):
+            o = v.get("orders", order_id)
+            if o is None or not o.get("pass"):
+                raise StoreError("Unknown order.")
+            if amount is not None and int(amount) != int(o["amount"]):
+                raise StoreError("Paid amount does not match the order.")
+            x = v.get("passes", o["pass"])
+            if x is None:
+                raise StoreError("This link doesn't exist.")
+            if o.get("status") == "paid":
+                return False, x
+            if x.get("paid"):
+                # paid twice (two browsers paid at once): keep the money on record, flagged for a refund
+                o.update(status="paid", payment_id=payment_id, paid_t=now, duplicate=True)
+                v.set("orders", order_id, o)
+                return False, x
+            x.update(paid=True, payment_id=payment_id, paid_at=now)
+            if not x.get("device"):
+                x["device"] = o.get("device")
+            o.update(status="paid", payment_id=payment_id, paid_t=now)
+            st = v.get("stats", day_key(now)) or {"day": day_key(now)}
+            field = "revenue_live_paise" if o.get("live") else "revenue_test_paise"
+            st[field] = st.get(field, 0) + int(o["amount"])
+            st["links_sold"] = st.get("links_sold", 0) + 1
+            v.set("stats", day_key(now), st)
+            v.set("passes", o["pass"], x)
+            v.set("orders", order_id, o)
+            return True, x
         return self.b.run(fn)
 
     def record_pass_usage(self, sid, sub, total_seconds, streaming=True):

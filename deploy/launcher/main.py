@@ -78,6 +78,14 @@ def fmt_balance(seconds, cph) -> str:
     return hms(seconds)
 
 
+def length(seconds) -> str:
+    m = round(float(seconds) / 60)
+    if m < 60:
+        return f"{m} minute{'' if m == 1 else 's'}"
+    h = round(m / 60, 2)
+    return f"{h:g} hour{'' if h == 1 else 's'}"
+
+
 def ist(t) -> str:
     """'25 Nov, 4:00 PM IST'"""
     g = time.gmtime(float(t) + storemod.IST)
@@ -457,8 +465,10 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         oid = pay.get("order_id") or (((ev.get("payload") or {}).get("order") or {}).get("entity") or {}).get("id")
         if not oid or not await run_in_threadpool(db.get_order, oid):
             return {"ok": True, "ignored": "unknown order"}          # not ours: acknowledge so Razorpay stops retrying
+        order = await run_in_threadpool(db.get_order, oid)
         try:
-            applied, _ = await run_in_threadpool(db.pay_order, oid, pay.get("id", ""), pay.get("amount"))
+            payer = db.pay_pass_order if order.get("pass") else db.pay_order
+            applied, _ = await run_in_threadpool(payer, oid, pay.get("id", ""), pay.get("amount"))
         except storemod.StoreError as e:
             return JSONResponse({"ok": False, "error": str(e)}, 400)
         return {"ok": True, "credited": applied}
@@ -627,7 +637,8 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         return {"invites": [{**{k: i[k] for k in ("code", "hours", "max_uses", "uses", "revoked", "expires")},
                              "active": not i["revoked"] and i["expires"] > now and i["uses"] < i["max_uses"],
                              "link": f"{S.site_url}/invite/{i['code']}"} for i in db.list_invites()],
-                "orders": [{k: o.get(k) for k in ("order_id", "email", "pack_label", "amount", "status", "t", "live")}
+                "orders": [{**{k: o.get(k) for k in ("order_id", "email", "pack_label", "amount", "status", "t", "live")},
+                        **({"status": "paid twice: refund this one"} if o.get("duplicate") else {})}
                            for o in db.list_orders(limit=50)]}
 
     @app.post("/api/admin/invite")
@@ -771,9 +782,11 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         out = {"id": x["id"], "label": x.get("label") or "", "mode": x["mode"], "state": st,
                "grace_min": round(float(x.get("grace_s") or 0) / 60), "used": bool(x.get("used_at")),
                "link": f"{S.site_url}/s/{x['id']}", "created": x.get("t"), "created_by": x.get("created_by", ""),
-               "used_at": x.get("used_at")}
+               "used_at": x.get("used_at"), "bound": bool(x.get("device")),
+               "price_inr": float(x.get("price_inr") or 0), "paid": bool(x.get("paid"))}
         if x["mode"] == "duration":
-            out["hours"] = round(float(x["duration_s"]) / 3600, 2)
+            out["hours"] = round(float(x["duration_s"]) / 3600, 4)
+            out["length"] = length(x["duration_s"])
             out["open_by"] = x.get("open_by")
         if x.get("start") is not None:
             out.update(start=x["start"], end=x["end"], start_ist=ist(x["start"]), end_ist=ist(x["end"]),
@@ -805,6 +818,8 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
             x0 = await run_in_threadpool(db.get_pass, pid)
             if str(e) == "not yet" and x0:
                 raise HTTPException(409, f"This studio opens at {ist(x0['start'])}. Come back then.") from e
+            if str(e) == "pay first":
+                raise HTTPException(402, "Pay for this studio link first.") from e
             raise HTTPException(410 if "expired" in str(e) else 403, str(e)) from e
         now = time.time()
         end = float(x["end"]) + float(x.get("grace_s") or 0)
@@ -838,6 +853,55 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
                             httponly=True, secure=S.secure_cookies, samesite="lax")
         return resp
 
+    @app.post("/api/pass/{pid}/order")
+    async def pass_order(request: Request, pid: str):
+        """A paid studio link: create the Razorpay order. Paying binds the link to this browser."""
+        x = await run_in_threadpool(db.get_pass, pid)
+        if not x:
+            raise HTTPException(404, "This studio link doesn't exist.")
+        price = float(x.get("price_inr") or 0)
+        if price <= 0:
+            raise HTTPException(400, "This link is free.")
+        if x.get("paid"):
+            raise HTTPException(409, "This link is already paid for.")
+        st = storemod.pass_state(x, time.time())
+        if st in ("revoked", "expired"):
+            raise HTTPException(410, "This link was withdrawn." if st == "revoked" else "This link has expired.")
+        cookie = cookies.loads(request.cookies.get(PASS_COOKIE + pid))
+        dk = (cookie or {}).get("dk") or secrets.token_urlsafe(24)
+        device = hashlib.sha256(f"{pid}|{dk}".encode()).hexdigest()
+        if x.get("device") and x["device"] != device:
+            raise HTTPException(403, "This link was already used on another device.")
+        if rp.problem():
+            raise HTTPException(503, rp.problem())
+        amount = int(round(price * 100))
+        receipt = f"mpl-{uuid.uuid4().hex[:16]}"
+        try:
+            o = await rp.create_order(amount, receipt, {"pass": pid})
+        except RuntimeError as e:
+            raise HTTPException(502, str(e)) from e
+        label = x.get("label") or "Studio link"
+        await run_in_threadpool(db.create_order, {"order_id": o["id"], "sub": f"pass:{pid}", "pass": pid, "email": "",
+                                                  "pack_label": f"Studio link: {label} ({length(x['duration_s']) if x['mode'] == 'duration' else 'time window'})",
+                                                  "seconds": 0, "amount": amount, "receipt": receipt, "live": rp.live, "device": device})
+        resp = JSONResponse({"order_id": o["id"], "amount": amount, "currency": "INR", "key": rp.key_id, "name": S.brand,
+                             "description": label})
+        if not cookie:
+            resp.set_cookie(PASS_COOKIE + pid, cookies.dumps({"dk": dk}, 14 * 86400), max_age=14 * 86400,
+                            httponly=True, secure=S.secure_cookies, samesite="lax")
+        return resp
+
+    @app.post("/api/pass/{pid}/verify")
+    def pass_verify(pid: str, body: dict = Body(...)):
+        oid, pay_id, sig = (str(body.get(k, "")) for k in ("razorpay_order_id", "razorpay_payment_id", "razorpay_signature"))
+        o = db.get_order(oid)
+        if not o or o.get("pass") != pid:
+            raise HTTPException(404, "Unknown order.")
+        if not rp.checkout_ok(oid, pay_id, sig):
+            raise HTTPException(400, "The payment could not be verified. If money left your account, the link unlocks once Razorpay confirms it.")
+        db.pay_pass_order(oid, pay_id)
+        return {"ok": True}
+
     @app.get("/api/admin/passes")
     def admin_passes(request: Request):
         need_admin(request)
@@ -852,26 +916,29 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         now = time.time()
         try:
             grace = float(body.get("grace_minutes", 10)) * 60
+            price = float(body.get("price_inr") or 0)
+            if price < 0 or 0 < price < 1 or price > 1_000_000:
+                raise ValueError("Price: 0 for a free link, or at least Rs 1.")
             label = str(body.get("label", "")).strip()[:60]
             pid = secrets.token_urlsafe(9)
-            p = {"id": pid, "label": label, "grace_s": grace, "created_by": a["email"]}
+            p = {"id": pid, "label": label, "grace_s": grace, "created_by": a["email"], "price_inr": price, "paid": False}
             if body.get("mode") == "window":
                 start, end = float(body["start"]), float(body["end"])
                 if not (end > start and end - start <= 24 * 3600 and end > now):
                     raise ValueError("The window must end after it starts, last at most 24 hours, and not be over already.")
                 p.update(mode="window", start=start, end=end)
             else:
-                hours = float(body.get("hours", 1))
+                hours = float(body["minutes"]) / 60 if body.get("minutes") is not None else float(body.get("hours", 1))
                 within = float(body.get("open_within_hours", 168))
-                if not (0 < hours <= 24 and 0 < within <= 24 * 90):
-                    raise ValueError("Duration 0-24 hours; the link must be opened within 90 days.")
+                if not (1 / 60 <= hours <= 24 and 0 < within <= 24 * 90):
+                    raise ValueError("Length 1 minute to 24 hours; the link must be opened within 90 days.")
                 p.update(mode="duration", duration_s=hours * 3600, open_by=now + within * 3600)
             if not 0 <= grace <= 2 * 3600:
                 raise ValueError("Grace time 0-120 minutes.")
         except (KeyError, TypeError, ValueError) as e:
             raise HTTPException(400, str(e) if isinstance(e, ValueError) and str(e) else "Check the link's times.") from e
         db.create_pass(p)
-        detail = (f"window {ist(p['start'])} - {ist(p['end'])}" if p["mode"] == "window" else f"{p['duration_s'] / 3600:g} h") + f", grace {grace / 60:g} min"
+        detail = (f"window {ist(p['start'])} - {ist(p['end'])}" if p["mode"] == "window" else length(p["duration_s"])) + f", grace {grace / 60:g} min" + (f", price Rs {price:g}" if price else ", free")
         db.audit(a["email"], "create_link", pid, f"{label}: {detail}" if label else detail)
         return pass_info(db.get_pass(pid))
 

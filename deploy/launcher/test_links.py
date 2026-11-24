@@ -2,6 +2,7 @@
 Run: python deploy/launcher/test_links.py"""
 import hashlib
 import hmac
+import json
 import os
 import sys
 import time
@@ -164,6 +165,95 @@ def test_refund_policy_pages():
     assert "All purchases are final" in terms and "refund rules" not in terms and "Credits and payment" in terms
     _, user = clients(app)
     assert "All purchases are final: no refunds or cancellations once paid." in user.get("/app").text
+
+
+def test_demo_links_in_minutes():
+    app, db, pool, _ = build()
+    owner, _ = clients(app)
+    for minutes in (5, 10):
+        x = owner.post("/api/admin/pass", json={"mode": "duration", "minutes": minutes, "grace_minutes": 0}).json()
+        assert x["length"] == f"{minutes} minutes" and x["price_inr"] == 0
+        assert f"{minutes} minutes of studio time" in mk(app).get(f"/s/{x['id']}").text
+        g = mk(app)
+        free_node(pool)
+        t0 = time.time()
+        c = claims_of(g.post(f"/api/pass/{x['id']}/start"))
+        assert abs(c["exp"] - (t0 + minutes * 60)) < 5
+    assert owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 0.5}).status_code == 400
+
+
+def _sig(order_id, pay_id):
+    return hmac.new(b"rsecret", f"{order_id}|{pay_id}".encode(), hashlib.sha256).hexdigest()
+
+
+def _hook(client, event, order_id, pay_id, amount):
+    raw = json.dumps({"event": event, "payload": {"payment": {"entity": {"id": pay_id, "order_id": order_id, "amount": amount}}}}).encode()
+    return client.post("/api/pay/webhook", content=raw,
+                       headers={"X-Razorpay-Signature": hmac.new(b"whsecret", raw, hashlib.sha256).hexdigest()})
+
+
+def test_paid_link_pay_then_start():
+    app, db, pool, _ = build()
+    owner, _ = clients(app)
+    assert owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 10, "price_inr": 0.5}).status_code == 400
+    x = owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 10, "price_inr": 99, "label": "Paid demo"}).json()
+    assert x["price_inr"] == 99 and x["paid"] is False
+    a, b = mk(app), mk(app)
+    page = a.get(f"/s/{x['id']}").text
+    assert "Pay ₹99 and unlock" in page and "checkout.razorpay.com" in page
+    r = a.post(f"/api/pass/{x['id']}/start")
+    assert r.status_code == 402 and "Pay" in r.json()["detail"]                 # no studio before paying
+    o = a.post(f"/api/pass/{x['id']}/order").json()
+    assert o["amount"] == 9900 and o["key"] == "rzp_test_abc"
+    assert a.post(f"/api/pass/{x['id']}/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_L1",
+                                                       "razorpay_signature": "00"}).status_code == 400
+    ok = a.post(f"/api/pass/{x['id']}/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_L1",
+                                                     "razorpay_signature": _sig(o["order_id"], "pay_L1")})
+    assert ok.status_code == 200
+    assert _hook(owner, "payment.captured", o["order_id"], "pay_L1", 9900).json()["credited"] is False   # counted once
+    assert "Paid. Your studio is unlocked" in a.get(f"/s/{x['id']}").text
+    # paying bound the link to browser A: B can neither pay nor start
+    assert "already used on another device" in b.get(f"/s/{x['id']}").text
+    assert b.post(f"/api/pass/{x['id']}/order").status_code in (403, 409)
+    assert b.post(f"/api/pass/{x['id']}/start").status_code == 403
+    t0 = time.time()
+    c = claims_of(a.post(f"/api/pass/{x['id']}/start"))
+    assert abs(c["exp"] - (t0 + 600 + 600)) < 5                                 # 10 min from first Start + 10 min grace
+    assert a.post(f"/api/pass/{x['id']}/order").status_code == 409              # can't pay twice
+    row = [p for p in owner.get("/api/admin/passes").json()["passes"] if p["id"] == x["id"]][0]
+    assert row["paid"] is True
+    assert db.stats_days([__import__("store").day_key()])[0]["revenue_test_paise"] == 9900
+    orders = owner.get("/api/admin/invites").json()["orders"]
+    assert orders[0]["pack_label"] == "Studio link: Paid demo (10 minutes)" and orders[0]["status"] == "paid"
+
+
+def test_paid_link_webhook_only_and_double_payment():
+    app, db, pool, _ = build()
+    owner, _ = clients(app)
+    x = owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 5, "price_inr": 2}).json()
+    a, b = mk(app), mk(app)
+    oa = a.post(f"/api/pass/{x['id']}/order").json()
+    ob = b.post(f"/api/pass/{x['id']}/order").json()                            # two browsers opened the payment window
+    # A closed the tab after paying: only Razorpay's webhook arrives, and it still unlocks A's browser
+    assert _hook(owner, "payment.captured", oa["order_id"], "pay_A", 200).json()["credited"] is True
+    claims_of(a.post(f"/api/pass/{x['id']}/start"))
+    # B pays too: kept on record as a duplicate to refund, and B gets no access
+    assert _hook(owner, "payment.captured", ob["order_id"], "pay_B", 200).json()["credited"] is False
+    assert db.get_order(ob["order_id"])["duplicate"] is True
+    statuses = {o["order_id"]: o["status"] for o in owner.get("/api/admin/invites").json()["orders"]}
+    assert statuses[ob["order_id"]] == "paid twice: refund this one" and statuses[oa["order_id"]] == "paid"
+    assert b.post(f"/api/pass/{x['id']}/start").status_code == 403
+
+
+def test_free_link_needs_no_payment():
+    app, db, pool, _ = build()
+    owner, _ = clients(app)
+    x = owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 10}).json()
+    assert x["price_inr"] == 0
+    g = mk(app)
+    assert "unlock" not in g.get(f"/s/{x['id']}").text and "checkout.razorpay.com" not in g.get(f"/s/{x['id']}").text
+    assert g.post(f"/api/pass/{x['id']}/order").status_code == 400
+    claims_of(g.post(f"/api/pass/{x['id']}/start"))
 
 
 if __name__ == "__main__":

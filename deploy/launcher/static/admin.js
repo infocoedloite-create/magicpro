@@ -188,27 +188,27 @@
     const states = { unused: "not opened yet", upcoming: "waiting for its start", active: "running", grace: "in grace time", expired: "finished", revoked: "withdrawn" };
     $("#link-rows").replaceChildren(...passes.map((x) => {
       const copy = btn("Copy", "ghost", async () => { await navigator.clipboard.writeText(x.link); msg("Link copied."); });
-      const time = x.mode === "window" ? `${x.start_ist} – ${x.end_ist}` : `${x.hours} h from first use` + (x.used ? ` (ends ${x.end_ist})` : ` · open by ${x.open_by_ist}`);
+      const time = x.mode === "window" ? `${x.start_ist} – ${x.end_ist}` : `${x.length} from first use` + (x.used ? ` (ends ${x.end_ist})` : ` · open by ${x.open_by_ist}`);
       const live = ["unused", "upcoming", "active", "grace"].includes(x.state);
       return el("tr", {}, td(el("a", { href: x.link, textContent: x.id, target: "_blank", rel: "noopener" })), td(x.label), td(time),
-        td(`${x.grace_min} min`), td(states[x.state] || x.state),
+        td(`${x.grace_min} min`), td(x.price_inr ? `${inr(x.price_inr)} · ${x.paid ? "paid" : "not paid yet"}` : "free"), td(states[x.state] || x.state),
         td(el("div", { className: "row-actions" }, copy, live ? btn("Withdraw", "danger", async () => {
           if (!confirm("Withdraw this link? Anyone streaming on it is stopped within about 30 seconds.")) return;
           await call("/api/admin/pass/revoke", { id: x.id }); msg("Link withdrawn."); loadLinks();
         }) : null)));
     }));
-    if (!passes.length) $("#link-rows").replaceChildren(el("tr", {}, el("td", { colSpan: 6, className: "muted", textContent: "No studio links yet." })));
+    if (!passes.length) $("#link-rows").replaceChildren(el("tr", {}, el("td", { colSpan: 7, className: "muted", textContent: "No studio links yet." })));
   }
   $("#link-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const m = linkMode();
-    const body = { label: $("#lk-label").value, grace_minutes: Number($("#lk-grace").value || 0) };
+    const body = { label: $("#lk-label").value, grace_minutes: Number($("#lk-grace").value || 0), price_inr: Number($("#lk-price").value || 0) };
     if (m === "window") {
       const from = new Date($("#lk-from").value).getTime(), to = new Date($("#lk-to").value).getTime();
       if (!from || !to) { msg("Pick both the start and the end time.", "bad"); return; }
       Object.assign(body, { mode: "window", start: from / 1000, end: to / 1000 });
     } else {
-      Object.assign(body, { mode: "duration", hours: m === "custom" ? Number($("#lk-hours").value) : Number(m), open_within_hours: Number($("#lk-within").value || 7) * 24 });
+      Object.assign(body, { mode: "duration", minutes: m === "custom" ? Number($("#lk-minutes").value) : Number(m), open_within_hours: Number($("#lk-within").value || 7) * 24 });
     }
     try {
       const x = await call("/api/admin/pass", body);

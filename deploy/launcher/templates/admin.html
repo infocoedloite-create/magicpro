@@ -56,18 +56,20 @@
       <form class="limits-grid" id="link-form">
         <label for="lk-label">Name (optional, shown on the link page)<input id="lk-label" maxlength="60" placeholder="e.g. Demo for Ravi"></label>
         <label for="lk-mode">Time limit<select id="lk-mode">
-          <option value="1">1 hour from first use</option><option value="2">2 hours from first use</option>
-          <option value="3">3 hours from first use</option><option value="custom">Other length…</option>
+          <option value="5">5 minutes (demo)</option><option value="10">10 minutes (demo)</option>
+          <option value="60" selected>1 hour from first use</option><option value="120">2 hours from first use</option>
+          <option value="180">3 hours from first use</option><option value="custom">Other length…</option>
           <option value="window">Between two times (e.g. 4 pm to 6 pm)</option></select></label>
-        <label for="lk-hours" data-for="custom" hidden>Hours from first use<input id="lk-hours" type="number" min="0.25" max="24" step="0.25" value="1.5"></label>
+        <label for="lk-minutes" data-for="custom" hidden>Minutes from first use<input id="lk-minutes" type="number" min="1" max="1440" step="1" value="30"></label>
         <label for="lk-from" data-for="window" hidden>From<input id="lk-from" type="datetime-local"></label>
         <label for="lk-to" data-for="window" hidden>To<input id="lk-to" type="datetime-local"></label>
+        <label for="lk-price">Price the guest pays (₹, 0 = free)<input id="lk-price" type="number" min="0" step="1" value="0"></label>
         <label for="lk-grace">Grace time after the end (minutes)<input id="lk-grace" type="number" min="0" max="120" step="1" value="10"></label>
         <label for="lk-within" data-for="duration">Must be opened within (days)<input id="lk-within" type="number" min="1" max="90" step="1" value="7"></label>
         <div class="actions"><button class="btn primary" type="submit">Create the link</button></div>
       </form>
       <p class="notice good" id="lk-new" hidden></p>
-      <div class="table-scroll"><table><thead><tr><th>Link</th><th>Name</th><th>Time</th><th>Grace</th><th>State</th><th></th></tr></thead><tbody id="link-rows"></tbody></table></div>
+      <div class="table-scroll"><table><thead><tr><th>Link</th><th>Name</th><th>Time</th><th>Grace</th><th>Price</th><th>State</th><th></th></tr></thead><tbody id="link-rows"></tbody></table></div>
     </div>
 
     <div class="box" id="invites">

@@ -28,6 +28,35 @@
     tryStart();
   });
   $("#cancel").addEventListener("click", stop);
+
+  // ---- a paid link: pay once with Razorpay, then Start ----
+  const pay = $("#pay");
+  if (pay) pay.addEventListener("click", async () => {
+    const msg = $("#pay-msg");
+    show(msg, "");
+    if (!window.Razorpay) { show(msg, "The payment window didn't load. Check your connection and try again."); return; }
+    pay.disabled = true;
+    const post = async (path, body) => {
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+      const b = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(b.detail || r.statusText);
+      return b;
+    };
+    try {
+      const o = await post(`/api/pass/${encodeURIComponent(pid)}/order`);
+      const rzp = new window.Razorpay({
+        key: o.key, order_id: o.order_id, amount: o.amount, currency: o.currency, name: o.name, description: o.description,
+        theme: { color: "#f2a93b" },
+        handler: async (resp) => {
+          try { await post(`/api/pass/${encodeURIComponent(pid)}/verify`, resp); location.reload(); }
+          catch (e) { show(msg, e.message); }
+        },
+        modal: { ondismiss: () => { pay.disabled = false; } },
+      });
+      rzp.on("payment.failed", (r) => show(msg, `The payment didn't go through: ${r.error && r.error.description || "try again"}.`));
+      rzp.open();
+    } catch (e) { show(msg, e.message); pay.disabled = false; }
+  });
   if (qs.has("reconnect")) {
     history.replaceState(null, "", location.pathname);
     btn.click();
