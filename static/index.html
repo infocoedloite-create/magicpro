@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Magic Pro · Live Face Swap</title>
-  <meta name="description" content="Live webcam face swap control panel with InSwapper models, face enhancer and virtual camera output.">
+  <meta name="description" content="Magic Pro live face swap studio.">
   <meta name="theme-color" content="#0e0f11">
   <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -28,7 +28,7 @@
   </header>
 
   <div class="banner" id="setup-banner" hidden>
-    Detection models are missing. Run <code>setup.ps1</code>, then restart the server.
+    The studio is still being set up. Try again in a few minutes.
   </div>
 
   <main class="layout">
@@ -73,7 +73,7 @@
 
       <section class="group" aria-labelledby="h-swap">
         <div class="group-head"><h2 id="h-swap">Swap</h2></div>
-        <label class="field"><span>Swap model</span><select data-key="swapper" id="sel-swapper"></select></label>
+        <label class="field"><span>Swap quality</span><select data-key="swapper" id="sel-swapper"></select></label>
         <label class="switch"><input type="checkbox" data-key="swap_enabled"><span>Swap on</span></label>
         <label class="switch"><input type="checkbox" data-key="many_faces"><span>Swap every face in frame</span></label>
         <label class="range"><span>Find new face threshold <output></output></span><input type="range" data-key="det_thresh" min="0.15" max="0.8" step="0.05"></label>
@@ -94,7 +94,7 @@
         <label class="range"><span>Swap zoom (lower = more chin and jaw) <output></output></span><input type="range" data-key="swap_zoom" min="0.75" max="1" step="0.01"></label>
         <label class="field"><span>Swap passes</span>
           <select data-key="swap_passes"><option value="1">1 · fastest</option><option value="2">2 · stronger likeness</option><option value="3">3 · strongest, slowest</option></select></label>
-        <label class="field"><span>Face enhancer</span><select data-key="enhancer" id="sel-enhancer"></select></label>
+        <label class="field"><span>Face clarity</span><select data-key="enhancer" id="sel-enhancer"></select></label>
         <label class="range"><span>Enhancer strength <output></output></span><input type="range" data-key="enhancer_blend" min="0" max="1" step="0.05"></label>
         <label class="range"><span>Natural skin texture (with enhancer) <output></output></span><input type="range" data-key="skin_texture" min="0" max="1" step="0.05"></label>
         <label class="range"><span>Mask feather <output></output></span><input type="range" data-key="mask_blur" min="0" max="1" step="0.05"></label>

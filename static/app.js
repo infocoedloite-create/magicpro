@@ -58,7 +58,7 @@ function fillSelect(sel, items, current, noneLabel) {
   sel.innerHTML = "";
   if (noneLabel) sel.add(new Option(noneLabel, ""));
   for (const m of items) sel.add(new Option(m.detail ? `${m.name} · ${m.detail}` : m.size_mb ? `${m.name} · ${m.size_mb} MB` : m.name, m.id));
-  if (!items.length && !noneLabel) sel.add(new Option("No models in models/swappers", ""));
+  if (!items.length && !noneLabel) sel.add(new Option("Not available yet", ""));
   sel.value = current ?? "";
 }
 
@@ -162,7 +162,7 @@ async function startBrowser() {
   listBrowserCams();
   if (hasWebCodecs()) {
     try { await startH264(); return; }
-    catch (e) { console.warn("H.264 mode unavailable, falling back to JPEG:", e); bs.ws?.close(); }
+    catch (e) { console.warn("Fast stream unavailable, using compatible mode:", e); bs.ws?.close(); }
   }
   await startJpeg(w, h);
 }
@@ -544,8 +544,8 @@ function renderStats(s) {
   $("#m-swap").textContent = `${s.swap_ms ?? 0} ms`;
   $("#m-enh").textContent = `${s.enhance_ms ?? 0} ms`;
   const facts = me?.hosted ? [s.output && `output ${s.output}`].filter(Boolean)
-    : [`faces ${s.faces ?? 0}`, bs.running && bs.mode && `stream ${bs.mode}${s.encoder ? " · " + s.encoder : ""}`, source() === "server" && s.camera && `camera ${s.camera}`, s.output && `output ${s.output}`,
-      s.swap_provider && s.swap_provider.replace("ExecutionProvider", ""), source() === "server" && s.vcam && `virtual cam: ${s.vcam}`].filter(Boolean);
+    : [`faces ${s.faces ?? 0}`, bs.running && bs.mode && `stream ${bs.mode === "H.264" ? "fast" : "compatible"}`, source() === "server" && s.camera && `camera ${s.camera}`, s.output && `output ${s.output}`,
+      source() === "server" && s.vcam && `virtual cam: ${s.vcam}`].filter(Boolean);
   $("#facts").textContent = facts.join("  ·  ");
   if (s.error) showError(s.error);
   if (me?.hosted && s.remaining !== undefined) {
@@ -653,7 +653,7 @@ $("#scan").addEventListener("click", scanCameras);
 const BEST_QUALITY = {
   mask_mode: "face", face_mask_expand: 0.08, chin_extend: 0.04, swap_zoom: 0.9, swap_passes: 1, mask_blur: 0.3,
   mask_top: 0, mask_bottom: 0, mask_left: 0, mask_right: 0, mouth_mask: false, mouth_keep: "inner", mouth_size: 1.0,
-  edge_detail: 0.4, color_match: 0, enhancer: "gfpgan_1.4", enhancer_blend: 0.5, skin_texture: 0.7, smoothing: 0.5,
+  edge_detail: 0.4, color_match: 0, enhancer: "clarity", enhancer_blend: 0.5, skin_texture: 0.7, smoothing: 0.5,
   det_thresh: 0.5, track_thresh: 0.3, hold_ms: 600,
 };
 $("#preset-best").addEventListener("click", async () => {
@@ -741,7 +741,7 @@ async function streamLost() {
     } catch { /* unreachable */ }
     await new Promise((ok) => setTimeout(ok, 1500));
   }
-  showError("This GPU stopped answering. Moving you to another one…");
+  showError("The studio connection dropped. Reconnecting you…");
   location.href = `${gpuPool.launcher.replace(/\/$/, "")}/?reconnect=1&exclude=${encodeURIComponent(gpuPool.node || "")}`;
 }
 if (qp.has("autostart")) {

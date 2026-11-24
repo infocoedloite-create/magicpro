@@ -346,7 +346,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
             # the page lost its GPU: if an admin turned that GPU off, don't start one again by itself
             last = await run_in_threadpool(db.get_session, u["active_sid"])
             if last and last.get("ended_by") == "admin":
-                raise HTTPException(409, "Your session was ended because the GPU was turned off. Press Start the studio to begin again.")
+                raise HTTPException(409, "Your session was ended because the studio was switched off. Press Start the studio to begin again.")
         bal = float(u.get("balance_s", 0))
         if bal <= 0:
             raise HTTPException(402, f"You have no {'credits' if cph() else 'hours'} left. Buy a package to continue.")
@@ -364,7 +364,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         await pool.tick()
         if not n:
             booting = any(pool.state(x) == "booting" for x in pool.nodes.values())
-            return {"wait": True, "text": "Starting GPU…" if booting else "Getting a GPU ready for you…"}
+            return {"wait": True, "text": "Starting your studio…" if booting else "Getting your studio ready…"}
         now = int(time.time())
         sid = uuid.uuid4().hex
         caps = [bal, float(lim["max_session_hours"]) * 3600] + ([left_today] if left_today is not None else [])
@@ -837,7 +837,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         await pool.tick()
         if not n:
             booting = any(pool.state(y) == "booting" for y in pool.nodes.values())
-            resp = JSONResponse({"wait": True, "text": "Starting GPU…" if booting else "Getting a GPU ready for you…"})
+            resp = JSONResponse({"wait": True, "text": "Starting your studio…" if booting else "Getting your studio ready…"})
         else:
             sid, iat = uuid.uuid4().hex, int(now)
             gpu_base = n.beat["tunnel"].rstrip("/")

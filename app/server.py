@@ -16,9 +16,8 @@ from contextlib import asynccontextmanager
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 
-from . import auth, config, gpucontrol
+from . import auth, branding, config, gpucontrol
 from .pipeline import Engine, TrackState, list_models, list_swappers
 
 engine = Engine()
@@ -33,7 +32,30 @@ async def lifespan(_app):
 
 app = FastAPI(title="Magic Pro Live Face Swap", lifespan=lifespan)
 gpucontrol.attach(app, engine)   # GPU on/off: heartbeats, status, Stop GPU now
-app.mount("/static", StaticFiles(directory=config.STATIC), name="static")
+_STATIC_TEXT = {".js": "js", ".css": "css", ".html": "html"}
+_static_cache = {}
+
+
+def _studio_file(path):
+    """Script, style and page files go out without developer comments (cached until the file changes)."""
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _static_cache:
+        text = path.read_text(encoding="utf-8")
+        _static_cache[key] = branding.strip_comments(text, _STATIC_TEXT[path.suffix])
+    return _static_cache[key]
+
+
+@app.get("/static/{name:path}")
+def static_file(name: str):
+    root = config.STATIC.resolve()
+    path = (root / name).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(404, "Not found")
+    if path.suffix in _STATIC_TEXT:
+        media = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}[path.suffix]
+        return Response(_studio_file(path), media_type=f"{media}; charset=utf-8")
+    return FileResponse(path)
 
 NO_CACHE = {"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"}
 OPEN_PATHS = ("/session", "/healthz", "/static/", "/favicon")
@@ -115,7 +137,7 @@ def session(t: str = ""):
 
 @app.get("/")
 def index():
-    return FileResponse(config.STATIC / "index.html", headers=NO_CACHE)
+    return HTMLResponse(_studio_file(config.STATIC / "index.html"), headers=NO_CACHE)
 
 
 @app.get("/api/me")
@@ -131,10 +153,12 @@ def me(request: Request):
 def state(request: Request):
     sp = space_of(request)
     sp.pick_default_models()
+    swaps, enhs = list_swappers(), list_models(config.ENHANCERS)
     return {
-        "settings": engine.settings_dict(sp),
-        "swappers": list_swappers(),
-        "enhancers": list_models(config.ENHANCERS),
+        # neutral names and ids only: which models and engines run stays on the server (app/branding.py)
+        "settings": branding.public_settings(engine.settings_dict(sp), swaps, enhs),
+        "swappers": branding.swappers(swaps)[0],
+        "enhancers": branding.enhancers(enhs)[0],
         "library": sp.library.items(),
         "running": engine.running,
         "stats": stats(request),
@@ -146,7 +170,7 @@ def state(request: Request):
 
 @app.get("/api/stats")
 def stats(request: Request):
-    s = engine.cluster_stats()
+    s = branding.public_stats(engine.cluster_stats())
     c = request.state.claims
     if c:   # a hosted user sees performance numbers, not how many others are online
         s = {k: v for k, v in s.items() if k not in ("browser_clients", "workers", "camera", "vcam", "running")}
@@ -161,7 +185,9 @@ def settings(request: Request, patch: dict = Body(...)):
         # the AI label stays on for hosted users (terms of use); server-camera options don't apply
         patch = {k: v for k, v in patch.items()
                  if k not in ("input_source", "camera", "camera_backend", "virtual_cam", "disclosure_label")}
-    return engine.update(patch, space_of(request))
+    swaps, enhs = list_swappers(), list_models(config.ENHANCERS)
+    out = engine.update(branding.internal_patch(patch, swaps, enhs), space_of(request))
+    return branding.public_settings(out, swaps, enhs)
 
 
 @app.post("/api/start")

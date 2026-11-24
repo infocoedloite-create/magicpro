@@ -312,7 +312,7 @@ def test_gpu_off_with_people_streaming():
     assert usage(user2, sid2, "u2", 900).json()["reason"] == "ended" and db.get_user("u2")["balance_s"] == 3600 - 30
     # the page's automatic reconnect doesn't switch the GPU back on; pressing Start does
     r = user.post("/api/start", json={"reconnect": True})
-    assert r.status_code == 409 and "turned off" in r.json()["detail"]
+    assert r.status_code == 409 and "switched off" in r.json()["detail"]
     assert user.post("/api/start").json().get("wait") is True
     assert owner.get("/api/admin/audit").json()["audit"][0]["detail"] == "2 streaming user(s) cut off"
 

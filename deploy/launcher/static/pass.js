@@ -16,7 +16,7 @@
       const b = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(b.detail || r.statusText);
       if (b.url) { $("#start-text").textContent = "Opening your studio…"; location.href = b.url; return; }
-      $("#start-text").textContent = b.text || "Starting GPU…";
+      $("#start-text").textContent = b.text || "Starting your studio…";
     } catch (e) { stop(); show($("#start-error"), e.message); return; }
     timer = setTimeout(tryStart, 3000);
   }
@@ -24,7 +24,7 @@
   btn.addEventListener("click", () => {
     waiting = true; show($("#start-error"), "");
     btn.disabled = true; $("#cancel").hidden = false; $("#start-status").hidden = false;
-    $("#start-text").textContent = "Starting GPU…";
+    $("#start-text").textContent = "Starting your studio…";
     tryStart();
   });
   $("#cancel").addEventListener("click", stop);
@@ -60,6 +60,6 @@
   if (qs.has("reconnect")) {
     history.replaceState(null, "", location.pathname);
     btn.click();
-    $("#start-text").textContent = "Your GPU stopped answering. Moving you to another one…";
+    $("#start-text").textContent = "The connection dropped. Reconnecting you…";
   }
 })();

@@ -33,7 +33,7 @@
           <p class="notice good">Paid. Your studio is unlocked in this browser.</p>
         {% endif %}
         <p class="small muted">No sign-in needed. This link works in this browser only: the first browser that starts it keeps it. Allow camera access when asked.</p>
-        <p class="status-line" id="start-status" hidden><span class="pulse"></span><span id="start-text">Starting GPU…</span></p>
+        <p class="status-line" id="start-status" hidden><span class="pulse"></span><span id="start-text">Starting your studio…</span></p>
         <p class="notice bad" id="start-error" role="alert" hidden></p>
         <div class="actions" id="start-row" {% if p.price_inr and not p.paid %}hidden{% endif %}><button class="btn primary big" id="start" type="button" {% if p.state == "upcoming" %}disabled{% endif %}>Start the studio</button>
           <button class="btn ghost big" id="cancel" type="button" hidden>Cancel</button></div>
