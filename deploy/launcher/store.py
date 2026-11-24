@@ -28,6 +28,7 @@ DEFAULT_LIMITS = {
     "signups_open": True,         # closed: only existing users and people with a valid invite code
     "max_gpus": 5,                # pool cap
     "maintenance": False,         # keep GPUs off: Start answers "Service is paused" until switched back
+    "credits_per_hour": 200,      # how balances and packages are shown: 200 credits = 60 minutes (0 = show hours)
     "idle_grace_minutes": 5,      # a GPU with nobody streaming stops after this (dead-man on the node stays 15 min)
 }
 USER_OVERRIDES = ("max_session_hours", "daily_hours", "single_session")
@@ -408,6 +409,26 @@ class Store:
             return delta, u, s
         return self.b.run(fn)
 
+    def end_sessions_of(self, sub, reason="admin", window=None):
+        """End every live session of one subject (a user, or a studio link "pass:<id>"). -> live sids"""
+        return self._end([s for s in self.b.query("sessions", [("sub", "==", sub)])], reason, window)
+
+    def _end(self, rows, reason, window):
+        now, live = self.clock(), []
+        for sess in rows:
+            if sess.get("ended") or float(sess.get("exp") or 0) <= now:
+                continue
+            if window is not None and sess.get("streaming") and (sess.get("last_report") or 0) >= now - window:
+                live.append(sess["sid"])
+
+            def fn(v, sid=sess["sid"]):
+                x = v.get("sessions", sid)
+                if x and not x.get("ended"):
+                    x.update(ended=True, ended_by=reason, ended_t=now)
+                    v.set("sessions", sid, x)
+            self.b.run(fn)
+        return live
+
     def end_sessions(self, node=None, reason="admin", window=None):
         """End the live sessions on one GPU (node id) or on all GPUs (node=None).
         -> {sub: sid} of the people who were streaming (reported within `window` seconds)."""
@@ -478,6 +499,77 @@ class Store:
             return inv
         return self.b.run(fn)
 
+    # ----- studio links (no sign-in; one browser; a time limit or a time window) -----
+    def create_pass(self, p):
+        """p: {id, label, mode: duration|window, duration_s | start+end, grace_s, open_by, created_by}"""
+        def fn(v):
+            if v.get("passes", p["id"]):
+                raise StoreError("Link exists.")
+            v.set("passes", p["id"], {**p, "used_at": None, "device": None, "revoked": False, "t": self.clock()})
+        self.b.run(fn)
+
+    def get_pass(self, pid):
+        return self.b.run(lambda v: v.get("passes", pid))
+
+    def list_passes(self, limit=200):
+        return self.b.query("passes", order="t", limit=limit)
+
+    def revoke_pass(self, pid):
+        def fn(v):
+            x = v.get("passes", pid)
+            if x is None:
+                raise StoreError("No such link.")
+            x["revoked"] = True
+            v.set("passes", pid, x)
+        self.b.run(fn)
+
+    def claim_pass(self, pid, device):
+        """First Start from a browser binds the link to it (one-time link). The same browser may come
+        back until the time is up; any other browser is refused. -> pass with its `start` and `end`."""
+        now = self.clock()
+
+        def fn(v):
+            x = v.get("passes", pid)
+            if x is None:
+                raise StoreError("This link doesn't exist.")
+            st = pass_state(x, now)
+            if st == "revoked":
+                raise StoreError("This link was withdrawn.")
+            if x.get("device") and x["device"] != device:
+                raise StoreError("This link was already used on another device.")
+            if st == "expired":
+                raise StoreError("This link has expired.")
+            if st == "upcoming":
+                raise StoreError("not yet")
+            if not x.get("device"):
+                x["device"], x["used_at"] = device, now
+                if x["mode"] == "duration":
+                    x["start"], x["end"] = now, now + float(x["duration_s"])
+                v.set("passes", pid, x)
+            return x
+        return self.b.run(fn)
+
+    def record_pass_usage(self, sid, sub, total_seconds, streaming=True):
+        """Usage on a studio link: nothing to charge, just keep the session and the day's stats. -> session"""
+        now = self.clock()
+
+        def fn(v):
+            s = v.get("sessions", sid)
+            if s is None or s["sub"] != sub:
+                raise StoreError("Unknown session.")
+            delta = 0.0 if s.get("ended") else max(0.0, float(total_seconds) - float(s.get("charged_s", 0)))
+            if delta:
+                s["charged_s"] = float(total_seconds)
+                today = day_key(now)
+                st = v.get("stats", today) or {"day": today}
+                st["used_s"] = st.get("used_s", 0) + delta
+                st["pass_used_s"] = st.get("pass_used_s", 0) + delta
+                v.set("stats", today, st)
+            s["last_report"], s["streaming"] = now, bool(streaming)
+            v.set("sessions", sid, s)
+            return s
+        return self.b.run(fn)
+
     # ----- stats and audit -----
     def add_gpu_cost(self, usd, seconds, now=None):
         today = day_key(now or self.clock())
@@ -499,6 +591,21 @@ class Store:
 
     def list_audit(self, target=None, limit=100):
         return self.b.query("audit", [("target", "==", target)] if target else (), order="t", limit=limit)
+
+
+def pass_state(x, now):
+    """revoked | unused (duration link not opened yet) | upcoming | active | grace | expired"""
+    if x.get("revoked"):
+        return "revoked"
+    grace = float(x.get("grace_s") or 0)
+    if x["mode"] == "duration" and not x.get("used_at"):
+        return "expired" if now > float(x.get("open_by") or 0) else "unused"
+    start, end = float(x["start"]), float(x["end"])
+    if now < start:
+        return "upcoming"
+    if now <= end:
+        return "active"
+    return "grace" if now <= end + grace else "expired"
 
 
 def MemoryStore():  # noqa: N802  kept for older callers

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}{{ p.label or "Your studio" }} · {{ S.brand }}{% endblock %}
+{% block head %}<meta name="robots" content="noindex">{% endblock %}
+{% block navlinks %}{% endblock %}
+{% block main %}
+<section class="page">
+  <div class="wrap pass-wrap">
+    <div class="box pass-box" data-pass="{{ p.id }}" data-state="{{ p.state }}">
+      <p class="eyebrow">Studio link</p>
+      <h1>{{ p.label or "Your live face swap studio" }}</h1>
+      {% if p.state == "revoked" %}
+        <p class="notice bad">This link was withdrawn.</p>
+      {% elif p.state == "expired" %}
+        <p class="notice bad">This link has expired.</p>
+      {% elif p.used and not mine %}
+        <p class="notice bad">This link was already used on another device. Each studio link works in one browser only.</p>
+      {% else %}
+        {% if p.mode == "window" %}
+          <p class="lede">Open from <b>{{ p.start_ist }}</b> to <b>{{ p.end_ist }}</b>{% if p.grace_min %}, plus {{ p.grace_min }} minutes of grace time{% endif %}.</p>
+        {% elif p.used %}
+          <p class="lede">Your studio runs until <b>{{ p.end_ist }}</b>{% if p.grace_min %}, plus {{ p.grace_min }} minutes of grace time{% endif %}.</p>
+        {% else %}
+          <p class="lede">{{ p.hours|hours }} of studio time, starting when you press Start{% if p.grace_min %}, plus {{ p.grace_min }} minutes of grace time{% endif %}. Open it before {{ p.open_by_ist }}.</p>
+        {% endif %}
+        {% if p.state == "upcoming" %}<p class="notice">This studio opens at {{ p.start_ist }}. Come back then.</p>{% endif %}
+        {% if p.state == "grace" %}<p class="notice test">The time is up: you are in the grace time now.</p>{% endif %}
+        <p class="small muted">No sign-in needed. This link works in this browser only: the first browser that starts it keeps it. Allow camera access when asked.</p>
+        <p class="status-line" id="start-status" hidden><span class="pulse"></span><span id="start-text">Starting GPU…</span></p>
+        <p class="notice bad" id="start-error" role="alert" hidden></p>
+        <div class="actions"><button class="btn primary big" id="start" type="button" {% if p.state == "upcoming" %}disabled{% endif %}>Start the studio</button>
+          <button class="btn ghost big" id="cancel" type="button" hidden>Cancel</button></div>
+        <p class="small muted">Use only your own face or a face you have written permission to use. See the <a href="/acceptable-use">acceptable-use rules</a>.</p>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/pass.js" defer></script>{% endblock %}

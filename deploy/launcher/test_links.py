@@ -1,0 +1,159 @@
+"""Credits and studio links (no sign-in), fully offline (fake Google, fake Razorpay, simulated Vast).
+Run: python deploy/launcher/test_links.py"""
+import hashlib
+import hmac
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from fastapi.testclient import TestClient  # noqa: E402
+
+import webauth  # noqa: E402
+from test_admin import build, clients, free_node  # noqa: E402
+from test_web import SECRET, SITE, node_beat, usage  # noqa: E402
+
+
+def mk(app):
+    return TestClient(app, base_url=SITE)
+
+
+def claims_of(r):
+    assert r.status_code == 200 and "url" in r.json(), r.text
+    return webauth.jwt_decode(r.json()["url"].split("t=", 1)[1], SECRET, aud="magicpro-gpu")
+
+
+def test_credits_package_and_balance():
+    app, db, pool, _ = build()
+    owner, user = clients(app)
+    assert owner.get("/api/admin/limits").json()["limits"]["credits_per_hour"] == 200
+    # the package the user asked for: 200 credits (60 minutes) for ₹2,500, the only one on sale
+    owner.post("/api/admin/packages", json={"name": "200 credits", "hours": 1, "price_inr": 2500, "enabled": True, "popular": True})
+    for pid in ("h3", "h5", "h10"):
+        owner.post("/api/admin/packages", json={"id": pid, "enabled": False})
+    home = mk(app).get("/").text
+    assert "Credit packs" in home and "200 credits · 60 minutes of streaming" in home and "₹2,500" in home
+    assert "Credits from ₹2,500" in home and "Buy credits" in home and "3 hours" not in home
+    packs = user.get("/api/me").json()["packs"]
+    assert [(p["name"], p["credits"], p["price_inr"]) for p in packs] == [("200 credits", 200, 2500)]
+    o = user.post("/api/pay/order", json={"pack": packs[0]["id"]}).json()
+    assert o["amount"] == 250000
+    sig = hmac.new(b"rsecret", f"{o['order_id']}|p1".encode(), hashlib.sha256).hexdigest()
+    v = user.post("/api/pay/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "p1", "razorpay_signature": sig}).json()
+    assert v["balance"] == "200 credits"
+    me = user.get("/api/me").json()
+    assert me["credits"] == 200 and me["balance_time"] == "1 h 00 min" and me["ledger"][0]["credits"] == 200
+    assert "200 credits" in user.get("/app").text
+    sid = claims_of(user.post("/api/start"))["sid"]
+    usage(user, sid, "u1", 1800)                                        # 30 minutes streamed
+    assert user.get("/api/me").json()["balance"] == "100 credits"
+    assert "100 credits · 0 h 30 min" in [u["balance"] for u in owner.get("/api/admin/users").json()["users"] if u["sub"] == "u1"][0]
+    owner.post("/api/admin/limits", json={"credits_per_hour": 0})       # back to hours
+    assert user.get("/api/me").json()["balance"] == "0 h 30 min" and "Hour packs" in mk(app).get("/").text
+
+
+def test_duration_link_one_browser_and_grace():
+    app, db, pool, _ = build()
+    owner, user = clients(app)
+    assert user.post("/api/admin/pass", json={"mode": "duration", "hours": 2}).status_code == 403
+    x = owner.post("/api/admin/pass", json={"mode": "duration", "hours": 2, "grace_minutes": 10, "label": "Demo for Ravi"}).json()
+    assert x["link"] == f"{SITE}/s/{x['id']}" and x["state"] == "unused"
+    a, b = mk(app), mk(app)                                             # two browsers, nobody signed in
+    page = b.get(f"/s/{x['id']}")                                        # a chat app previewing the link...
+    assert page.status_code == 200 and "Demo for Ravi" in page.text and "2 hours of studio time" in page.text
+    t0 = time.time()
+    c = claims_of(a.post(f"/api/pass/{x['id']}/start"))                 # ...doesn't use it up: browser A starts first
+    assert c["sub"] == f"pass:{x['id']}" and c["name"] == "Demo for Ravi" and c["email"] == ""
+    assert abs(c["exp"] - (t0 + 2 * 3600 + 600)) < 5                     # 2 h from first use + 10 min grace
+    assert c["web_url"] == f"{SITE}/s/{x['id']}"
+    r = b.post(f"/api/pass/{x['id']}/start")
+    assert r.status_code == 403 and "another device" in r.json()["detail"]
+    assert "already used on another device" in b.get(f"/s/{x['id']}").text
+    free_node(pool)
+    claims_of(a.post(f"/api/pass/{x['id']}/start"))                     # the same browser can start again
+    # usage on a link charges nobody, and stops at the end + grace
+    rep = usage(a, c["sid"], c["sub"], 600).json()
+    assert rep["stop"] is False and rep["remaining"] > 2 * 3600
+    store = db.b.data["passes"][x["id"]]
+    store["end"] = time.time() - 60                                     # time is up, grace (10 min) still running
+    rep = usage(a, c["sid"], c["sub"], 700).json()
+    assert rep["stop"] is False and 500 < rep["remaining"] <= 540
+    assert owner.get("/api/admin/passes").json()["passes"][0]["state"] == "grace"
+    store["end"] = time.time() - 601                                    # grace over
+    rep = usage(a, c["sid"], c["sub"], 800).json()
+    assert rep == {"ok": True, "remaining": 0, "stop": True, "reason": "time_up"}
+    r = a.post(f"/api/pass/{x['id']}/start")
+    assert r.status_code == 410
+    assert db.stats_days([__import__("store").day_key()])[0].get("pass_used_s") == 800
+
+
+def test_window_link():
+    app, db, pool, _ = build()
+    owner, _ = clients(app)
+    now = time.time()
+    x = owner.post("/api/admin/pass", json={"mode": "window", "start": now + 3600, "end": now + 3 * 3600, "grace_minutes": 5}).json()
+    assert x["state"] == "upcoming"
+    g = mk(app)
+    page = g.get(f"/s/{x['id']}").text
+    assert "opens at" in page and "plus 5 minutes of grace time" in page
+    r = g.post(f"/api/pass/{x['id']}/start")
+    assert r.status_code == 409 and "opens at" in r.json()["detail"]
+    assert db.get_pass(x["id"])["device"] is None                       # trying early doesn't use the link
+    db.b.data["passes"][x["id"]]["start"] = now - 60                    # 4 pm has come
+    c = claims_of(g.post(f"/api/pass/{x['id']}/start"))
+    assert abs(c["exp"] - (now + 3 * 3600 + 300)) < 5                    # ends at the window's end + 5 min grace
+    assert mk(app).post(f"/api/pass/{x['id']}/start").status_code == 403   # one-time: another browser can't
+    bad = owner.post("/api/admin/pass", json={"mode": "window", "start": now + 100, "end": now + 50})
+    assert bad.status_code == 400
+    assert owner.post("/api/admin/pass", json={"mode": "window", "start": now - 7200, "end": now - 3600}).status_code == 400
+
+
+def test_link_expiry_withdraw_maintenance_reconnect():
+    app, db, pool, _ = build()
+    owner, _ = clients(app)
+    x = owner.post("/api/admin/pass", json={"mode": "duration", "hours": 1, "open_within_hours": 1}).json()
+    db.b.data["passes"][x["id"]]["open_by"] = time.time() - 1          # never opened in time
+    assert mk(app).post(f"/api/pass/{x['id']}/start").status_code == 410
+    assert "expired" in mk(app).get(f"/s/{x['id']}").text
+    y = owner.post("/api/admin/pass", json={"mode": "duration", "hours": 1}).json()
+    g = mk(app)
+    c = claims_of(g.post(f"/api/pass/{y['id']}/start"))
+    usage(g, c["sid"], c["sub"], 30)
+    r = owner.post("/api/admin/pass/revoke", json={"id": y["id"]}).json()
+    assert r["ended"] == 1
+    assert usage(g, c["sid"], c["sub"], 60).json()["reason"] == "ended"
+    assert "withdrawn" in g.get(f"/s/{y['id']}").text and g.post(f"/api/pass/{y['id']}/start").status_code == 403
+    actions = [a["action"] for a in owner.get("/api/admin/audit").json()["audit"]]
+    assert actions.count("create_link") == 2 and "revoke_link" in actions
+    # a guest whose GPU died comes back to their link, not to the sign-in page
+    z = owner.post("/api/admin/pass", json={"mode": "duration", "hours": 1}).json()
+    g2 = mk(app)
+    free_node(pool)
+    claims_of(g2.post(f"/api/pass/{z['id']}/start"))
+    assert g2.get("/?reconnect=1&exclude=7", follow_redirects=False).headers["location"] == f"/s/{z['id']}?reconnect=1&exclude=7"
+    owner.post("/api/admin/limits", json={"maintenance": True})
+    r = g2.post(f"/api/pass/{z['id']}/start")
+    assert r.status_code == 503 and "paused" in r.json()["detail"]
+    assert mk(app).get("/s/nope").status_code == 404
+
+
+def test_link_waits_for_gpu():
+    app, db, pool, vast = build()
+    owner, _ = clients(app)
+    x = owner.post("/api/admin/pass", json={"mode": "duration", "hours": 1}).json()
+    owner.post("/api/admin/gpu/off", json={"id": "7"})
+    pool.last_refresh = 0                                                # Vast reports it stopped (the page polls every 3 s)
+    g = mk(app)
+    r = g.post(f"/api/pass/{x['id']}/start").json()
+    assert r.get("wait") and ("state", "7", "running") in vast.calls      # a link starts a stopped GPU like Start does
+    vast.boot(7)
+    node_beat(mk(app), 7, "n1", "https://n7.trycloudflare.com")
+    claims_of(g.post(f"/api/pass/{x['id']}/start"))
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok ", name)
+    print("links: all ok")

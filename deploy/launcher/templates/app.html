@@ -7,8 +7,8 @@
     <div class="page-head">
       <div>
         <p class="eyebrow">Signed in as {{ user.email }}</p>
-        <h1 class="balance" id="balance">{{ user.balance_s|hms }}</h1>
-        <p class="muted">left to stream. Time counts only while your camera is live.</p>
+        <h1 class="balance" id="balance">{{ fmt(user.balance_s) }}</h1>
+        <p class="muted" id="balance-sub">{% if cph %}left: {{ user.balance_s|hms }} of streaming. Credits are used only while your camera is live.{% else %}left to stream. Time counts only while your camera is live.{% endif %}</p>
       </div>
       <form method="post" action="/logout"><button class="btn ghost" type="submit">Sign out</button></form>
     </div>
@@ -22,13 +22,13 @@
           <p class="notice bad" id="start-error" role="alert" hidden></p>
           <div class="actions"><button class="btn primary big" id="start" type="button" {% if user.balance_s <= 0 %}disabled{% endif %}>Start the studio</button>
             <button class="btn ghost big" id="cancel" type="button" hidden>Cancel</button></div>
-          {% if user.balance_s <= 0 %}<p class="small muted" id="need-hours">Buy an hour package or redeem a code to start.</p>{% endif %}
+          {% if user.balance_s <= 0 %}<p class="small muted" id="need-hours">Buy a package or redeem a code to start.</p>{% endif %}
           <p class="small muted" id="daily-left" hidden></p>
           {% if user.disabled %}<p class="notice bad">This account is blocked, so it can't start the studio. Contact support if you think this is a mistake.</p>{% endif %}
         </div>
 
         <div class="box">
-          <h2>Hour packages</h2>
+          <h2>{{ "Credit packs" if cph else "Hour packages" }}</h2>
           {% if test_mode %}<p class="notice test">Test mode: payments use Razorpay's test cards and UPI ids. No real money moves.</p>{% endif %}
           {% if pay_problem %}<p class="notice bad">{{ pay_problem }}</p>{% endif %}
           <div class="pack-row">
@@ -36,7 +36,7 @@
             <div class="pack">
               {% if p.popular %}<span class="badge">Most bought</span>{% endif %}
               <b>{{ p.name }}</b>
-              <span class="muted">{{ p.price_inr|inr }} · {{ p.hours|hours }}{% if p.validity_days %} · use within {{ p.validity_days }} days{% endif %}</span>
+              <span class="muted">{{ p.price_inr|inr }} · {% if cph %}{{ (p.hours * cph)|round|int }} credits · {{ (p.hours * 60)|round|int }} minutes of streaming{% else %}{{ p.hours|hours }} of streaming{% endif %}{% if p.validity_days %} · use within {{ p.validity_days }} days{% endif %}</span>
               <button class="btn {{ 'primary' if p.popular else 'ghost' }} wide buy" type="button" data-pack="{{ p.id }}" {% if pay_problem %}disabled{% endif %}>Buy {{ p.name }}</button>
             </div>
             {% endfor %}
@@ -48,7 +48,7 @@
           <h2>Invite code</h2>
           <form class="form-row" id="redeem">
             <label for="code">Code from your invite<input id="code" name="code" autocomplete="off" placeholder="AB12-CD34-EF56" required></label>
-            <button class="btn" type="submit">Add the hours</button>
+            <button class="btn" type="submit">Redeem the code</button>
           </form>
           <p class="notice" id="redeem-msg" role="status" hidden></p>
         </div>
@@ -60,8 +60,8 @@
           <div class="table-scroll"><table><thead><tr><th>Started</th><th>Streamed</th></tr></thead><tbody id="sessions"><tr><td colspan="2" class="muted">No sessions yet.</td></tr></tbody></table></div>
         </div>
         <div class="box">
-          <h2>Hours added</h2>
-          <div class="table-scroll"><table><thead><tr><th>Date</th><th>What</th><th>Hours</th></tr></thead><tbody id="ledger"><tr><td colspan="3" class="muted">Nothing yet.</td></tr></tbody></table></div>
+          <h2>{{ "Credits added" if cph else "Hours added" }}</h2>
+          <div class="table-scroll"><table><thead><tr><th>Date</th><th>What</th><th>{{ "Credits" if cph else "Hours" }}</th></tr></thead><tbody id="ledger"><tr><td colspan="3" class="muted">Nothing yet.</td></tr></tbody></table></div>
         </div>
       </div>
     </div>

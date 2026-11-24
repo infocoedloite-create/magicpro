@@ -9,6 +9,7 @@ streams. The pool autoscaler is pool.py.
 
 Configuration (env; secrets from Secret Manager): see Settings below and the README.
 """
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 COOKIE, OAUTH_COOKIE = "mp_web", "mp_oauth"
 COOKIE_DAYS = 30
 ONLINE_WINDOW = 90          # a session that reported streaming within this many seconds is "online"
+PASS_COOKIE = "mp_pass_"    # + link id: binds a one-time studio link to the browser that first started it
 
 
 @dataclass
@@ -64,8 +66,27 @@ def hms(seconds) -> str:
     return f"{s // 3600} h {s % 3600 // 60:02d} min"
 
 
-def pack_view(p):
+def credits(seconds, cph) -> int:
+    return int(round(float(seconds or 0) / 3600 * float(cph)))
+
+
+def fmt_balance(seconds, cph) -> str:
+    """Balances as credits when a credit rate is set (200 credits = 60 minutes by default), else as time."""
+    if float(cph or 0) > 0:
+        c = credits(seconds, cph)
+        return f"{c:,} credit{'' if c == 1 else 's'}"
+    return hms(seconds)
+
+
+def ist(t) -> str:
+    """'25 Nov, 4:00 PM IST'"""
+    g = time.gmtime(float(t) + storemod.IST)
+    return f"{g.tm_mday} {time.strftime('%b', g)}, {int(time.strftime('%I', g))}:{time.strftime('%M %p', g)} IST"
+
+
+def pack_view(p, cph=0):
     return {"id": p["id"], "name": p["name"], "hours": p["hours"], "price_inr": p["price_inr"],
+            "credits": credits(float(p["hours"]) * 3600, cph) if cph else None,
             "popular": bool(p.get("popular")), "validity_days": p.get("validity_days")}
 
 
@@ -110,10 +131,15 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         resp.headers.setdefault("X-Frame-Options", "DENY")
         return resp
 
+    def cph():
+        return float(db.get_limits().get("credits_per_hour") or 0)
+
     def page(name, request, **ctx):
         user = current(request)
         packs = db.list_packages(enabled_only=True)
-        html = jenv.get_template(name).render(S=S, user=user, is_admin=is_admin(user), packs=packs,
+        rate = cph()
+        html = jenv.get_template(name).render(S=S, user=user, is_admin=is_admin(user), packs=packs, cph=rate,
+                                              fmt=lambda sec: fmt_balance(sec, rate), ist=ist,
                                               min_price=min((p["price_inr"] for p in packs), default=0),
                                               test_mode=not rp.live, **ctx)
         return HTMLResponse(html)
@@ -162,7 +188,12 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, reconnect: str = "", exclude: str = ""):
         if reconnect:   # a GPU node's page lost its node: start again on another one
-            return RedirectResponse(f"/app?reconnect=1&exclude={quote(re.sub(r'[^0-9]', '', exclude))}", 303)
+            ex = quote(re.sub(r'[^0-9]', '', exclude))
+            if not current(request):   # a guest on a studio link: back to that link, not to sign-in
+                pid = next((k[len(PASS_COOKIE):] for k in request.cookies if k.startswith(PASS_COOKIE)), "")
+                if pid and db.get_pass(pid):
+                    return RedirectResponse(f"/s/{quote(pid)}?reconnect=1&exclude={ex}", 303)
+            return RedirectResponse(f"/app?reconnect=1&exclude={ex}", 303)
         return page("home.html", request)
 
     def static_page(tpl):
@@ -263,13 +294,16 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         left = day_left(u, lim)
         sessions = db.list_sessions(u["sub"], limit=20)
         ledger = db.list_ledger(u["sub"], 50)
-        return {"email": u["email"], "name": u["name"], "balance_s": int(u["balance_s"]), "balance": hms(u["balance_s"]),
+        rate = cph()
+        return {"email": u["email"], "name": u["name"], "balance_s": int(u["balance_s"]), "balance": fmt_balance(u["balance_s"], rate),
+                "balance_time": hms(u["balance_s"]), "cph": rate, "credits": credits(u["balance_s"], rate) if rate else None,
                 "blocked": bool(u.get("disabled")), "admin": is_admin(u),
                 "daily_left": None if left is None else hms(left),
                 "expiring": [{"hours": round(x["left"] / 3600, 2), "expires": x["exp"]} for x in u.get("lots", [])],
-                "packs": [pack_view(p) for p in db.list_packages(enabled_only=True)],
+                "packs": [pack_view(p, rate) for p in db.list_packages(enabled_only=True)],
                 "sessions": [{"started": s["started"], "used_s": int(s.get("charged_s", 0)), "used": hms(s.get("charged_s", 0))} for s in sessions],
-                "ledger": [{"t": r["t"], "kind": r["kind"], "hours": round(r["seconds"] / 3600, 2), "note": r.get("note", "")}
+                "ledger": [{"t": r["t"], "kind": r["kind"], "hours": round(r["seconds"] / 3600, 2), "note": r.get("note", ""),
+                            "credits": credits(r["seconds"], rate) if rate else None}
                            for r in ledger],
                 "pay_problem": rp.problem(), "test_mode": not rp.live}
 
@@ -281,7 +315,9 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
             inv = db.redeem_invite(code, u["sub"])
         except storemod.StoreError as e:
             raise HTTPException(400, str(e)) from e
-        return {"ok": True, "message": f"Added {inv['hours']:g} hours.", "balance": hms(db.get_user(u["sub"])["balance_s"])}
+        rate = cph()
+        return {"ok": True, "message": f"Added {fmt_balance(inv['hours'] * 3600, rate) if rate else str(inv['hours']) + ' hours'}.",
+                "balance": fmt_balance(db.get_user(u["sub"])["balance_s"], rate)}
 
     # ---------------- start a GPU session ----------------
     @app.post("/api/start")
@@ -298,7 +334,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
                 raise HTTPException(409, "Your session was ended because the GPU was turned off. Press Start the studio to begin again.")
         bal = float(u.get("balance_s", 0))
         if bal <= 0:
-            raise HTTPException(402, "You have no hours left. Buy a package to continue.")
+            raise HTTPException(402, f"You have no {'credits' if cph() else 'hours'} left. Buy a package to continue.")
         left_today = day_left(u, lim)
         if left_today is not None and left_today <= 0:
             raise HTTPException(429, f"You've reached today's limit of {float(lim['daily_hours']):g} hours. It resets at midnight (India time).")
@@ -338,6 +374,18 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
             sid, sub, total = str(rep["sid"]), str(rep["sub"]), float(rep["total_seconds"])
         except (ValueError, KeyError, TypeError) as e:
             raise HTTPException(400, "bad report") from e
+        if sub.startswith("pass:"):
+            # a studio link: nothing to charge; it runs until its end time plus the grace time
+            try:
+                sess = await run_in_threadpool(db.record_pass_usage, sid, sub, total, bool(rep.get("streaming", True)))
+            except storemod.StoreError:
+                return JSONResponse({"ok": False, "remaining": 0, "stop": True}, 404)
+            x = await run_in_threadpool(db.get_pass, sub[len("pass:"):])
+            if not x:
+                return JSONResponse({"ok": False, "remaining": 0, "stop": True}, 404)
+            left = float(x.get("end") or 0) + float(x.get("grace_s") or 0) - time.time()
+            reason = ("ended" if sess.get("ended") or x.get("revoked") else "time_up" if left <= 0 else "")
+            return {"ok": True, "remaining": int(max(0, left)), "stop": bool(reason), **({"reason": reason} if reason else {})}
         try:
             _, u, sess = await run_in_threadpool(db.charge_usage, sid, sub, total, bool(rep.get("streaming", True)))
         except storemod.StoreError:
@@ -388,7 +436,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         if not rp.checkout_ok(oid, pid, sig):
             raise HTTPException(400, "The payment could not be verified. If money left your account, it will be credited once Razorpay confirms it.")
         db.pay_order(oid, pid)
-        return {"ok": True, "balance": hms(db.get_user(u["sub"])["balance_s"])}
+        return {"ok": True, "balance": fmt_balance(db.get_user(u["sub"])["balance_s"], cph())}
 
     @app.post("/api/pay/webhook")
     async def pay_webhook(request: Request):
@@ -419,7 +467,9 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         return page("admin.html", request)
 
     def user_row(x):
-        return {"sub": x["sub"], "email": x["email"], "name": x["name"], "balance": hms(x["balance_s"]),
+        rate = cph()
+        return {"sub": x["sub"], "email": x["email"], "name": x["name"],
+                "balance": f"{fmt_balance(x['balance_s'], rate)} · {hms(x['balance_s'])}" if rate else hms(x["balance_s"]),
                 "balance_s": int(x["balance_s"]), "used": hms(x.get("used_total_s", 0)), "created": x.get("created"),
                 "last_seen": x.get("last_seen"), "blocked": bool(x.get("disabled")), "admin": is_admin(x), "owner": is_owner(x)}
 
@@ -706,6 +756,129 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         if not want or not secrets.compare_digest(want, request.headers.get("x-tick-token", "")):
             raise HTTPException(403, "bad tick token")
         return {"actions": [list(a) for a in await pool.tick()]}
+
+    # ---------------- studio links: no sign-in, one browser, a time limit or a time window ----------------
+    def pass_info(x, now=None):
+        now = now or time.time()
+        st = storemod.pass_state(x, now)
+        out = {"id": x["id"], "label": x.get("label") or "", "mode": x["mode"], "state": st,
+               "grace_min": round(float(x.get("grace_s") or 0) / 60), "used": bool(x.get("used_at")),
+               "link": f"{S.site_url}/s/{x['id']}", "created": x.get("t"), "created_by": x.get("created_by", ""),
+               "used_at": x.get("used_at")}
+        if x["mode"] == "duration":
+            out["hours"] = round(float(x["duration_s"]) / 3600, 2)
+            out["open_by"] = x.get("open_by")
+        if x.get("start") is not None:
+            out.update(start=x["start"], end=x["end"], start_ist=ist(x["start"]), end_ist=ist(x["end"]),
+                       left_s=int(max(0, float(x["end"]) + float(x.get("grace_s") or 0) - now)))
+        if x["mode"] == "duration" and not x.get("used_at"):
+            out["open_by_ist"] = ist(x["open_by"])
+        return out
+
+    @app.get("/s/{pid}", response_class=HTMLResponse)
+    def pass_page(request: Request, pid: str):
+        x = db.get_pass(pid)
+        if not x:
+            raise HTTPException(404, "This studio link doesn't exist.")
+        mine = bool(request.cookies.get(PASS_COOKIE + pid))
+        return page("pass.html", request, p=pass_info(x), mine=mine)
+
+    @app.post("/api/pass/{pid}/start")
+    async def pass_start(request: Request, pid: str, body: dict = Body(default={})):
+        lim = await run_in_threadpool(db.get_limits)
+        apply_pool_limits(lim)
+        if lim.get("maintenance"):
+            raise HTTPException(503, "Service is paused, try again later.")
+        cookie = cookies.loads(request.cookies.get(PASS_COOKIE + pid))
+        dk = (cookie or {}).get("dk") or secrets.token_urlsafe(24)
+        device = hashlib.sha256(f"{pid}|{dk}".encode()).hexdigest()
+        try:
+            x = await run_in_threadpool(db.claim_pass, pid, device)
+        except storemod.StoreError as e:
+            x0 = await run_in_threadpool(db.get_pass, pid)
+            if str(e) == "not yet" and x0:
+                raise HTTPException(409, f"This studio opens at {ist(x0['start'])}. Come back then.") from e
+            raise HTTPException(410 if "expired" in str(e) else 403, str(e)) from e
+        now = time.time()
+        end = float(x["end"]) + float(x.get("grace_s") or 0)
+        if now >= end:
+            raise HTTPException(410, "This link's time is up.")
+        exclude = {str(body["exclude"])} if body.get("exclude") else set()
+        for e in exclude:
+            pool.report_unreachable(e)
+        try:
+            await pool.refresh()
+        except RuntimeError as e:
+            raise HTTPException(503, "The video service is not reachable right now. Try again in a minute.") from e
+        sub = f"pass:{pid}"
+        n = pool.assign(sub, exclude)
+        await pool.tick()
+        if not n:
+            booting = any(pool.state(y) == "booting" for y in pool.nodes.values())
+            resp = JSONResponse({"wait": True, "text": "Starting GPU…" if booting else "Getting a GPU ready for you…"})
+        else:
+            sid, iat = uuid.uuid4().hex, int(now)
+            gpu_base = n.beat["tunnel"].rstrip("/")
+            await run_in_threadpool(db.create_session, {"sid": sid, "sub": sub, "node": n.id, "gpu_base": gpu_base, "pass": pid,
+                                                        "started": now, "exp": int(end)}, False)
+            token = webauth.jwt_encode({
+                "iss": "magicpro-web", "aud": "magicpro-gpu", "sub": sub, "email": "", "name": x.get("label") or "Guest",
+                "role": "user", "sid": sid, "iat": iat, "exp": int(end), "bal": int(end) - iat,
+                "usage_url": f"{S.site_url}/api/gpu/usage", "web_url": f"{S.site_url}/s/{pid}"}, S.session_secret)
+            resp = JSONResponse({"url": f"{gpu_base}/session?t={token}"})
+        if not cookie:
+            resp.set_cookie(PASS_COOKIE + pid, cookies.dumps({"dk": dk}, 14 * 86400), max_age=14 * 86400,
+                            httponly=True, secure=S.secure_cookies, samesite="lax")
+        return resp
+
+    @app.get("/api/admin/passes")
+    def admin_passes(request: Request):
+        need_admin(request)
+        now = time.time()
+        return {"passes": [pass_info(x, now) for x in db.list_passes()]}
+
+    @app.post("/api/admin/pass")
+    def admin_create_pass(request: Request, body: dict = Body(...)):
+        """{label, mode: duration|window, hours (duration), start+end epoch seconds (window),
+        grace_minutes, open_within_hours (duration: the link must be opened within this)}"""
+        a = need_admin(request)
+        now = time.time()
+        try:
+            grace = float(body.get("grace_minutes", 10)) * 60
+            label = str(body.get("label", "")).strip()[:60]
+            pid = secrets.token_urlsafe(9)
+            p = {"id": pid, "label": label, "grace_s": grace, "created_by": a["email"]}
+            if body.get("mode") == "window":
+                start, end = float(body["start"]), float(body["end"])
+                if not (end > start and end - start <= 24 * 3600 and end > now):
+                    raise ValueError("The window must end after it starts, last at most 24 hours, and not be over already.")
+                p.update(mode="window", start=start, end=end)
+            else:
+                hours = float(body.get("hours", 1))
+                within = float(body.get("open_within_hours", 168))
+                if not (0 < hours <= 24 and 0 < within <= 24 * 90):
+                    raise ValueError("Duration 0-24 hours; the link must be opened within 90 days.")
+                p.update(mode="duration", duration_s=hours * 3600, open_by=now + within * 3600)
+            if not 0 <= grace <= 2 * 3600:
+                raise ValueError("Grace time 0-120 minutes.")
+        except (KeyError, TypeError, ValueError) as e:
+            raise HTTPException(400, str(e) if isinstance(e, ValueError) and str(e) else "Check the link's times.") from e
+        db.create_pass(p)
+        detail = (f"window {ist(p['start'])} - {ist(p['end'])}" if p["mode"] == "window" else f"{p['duration_s'] / 3600:g} h") + f", grace {grace / 60:g} min"
+        db.audit(a["email"], "create_link", pid, f"{label}: {detail}" if label else detail)
+        return pass_info(db.get_pass(pid))
+
+    @app.post("/api/admin/pass/revoke")
+    def admin_revoke_pass(request: Request, body: dict = Body(...)):
+        a = need_admin(request)
+        pid = str(body.get("id", ""))
+        try:
+            db.revoke_pass(pid)
+        except storemod.StoreError as e:
+            raise HTTPException(404, str(e)) from e
+        live = db.end_sessions_of(f"pass:{pid}", "admin", ONLINE_WINDOW)
+        db.audit(a["email"], "revoke_link", pid, f"withdrawn, {len(live)} live session(s) ended")
+        return {"ok": True, "ended": len(live)}
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):

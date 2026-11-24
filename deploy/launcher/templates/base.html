@@ -37,7 +37,7 @@
         <a class="btn primary" href="/app">Open your studio</a>
       {% else %}
         <a class="link-quiet" href="/login?next=/app">Sign in</a>
-        <a class="btn primary" href="/login?next=/app">Buy hours</a>
+        <a class="btn primary" href="/login?next=/app">{{ "Buy credits" if cph else "Buy hours" }}</a>
       {% endif %}
     </div>
   </div>

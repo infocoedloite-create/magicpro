@@ -19,12 +19,13 @@
   async function refresh() {
     const me = await call("/api/me");
     $("#balance").textContent = me.balance;
+    if (me.cph) $("#balance-sub").textContent = `left: ${me.balance_time} of streaming. Credits are used only while your camera is live.`;
     $("#start").disabled = me.balance_s <= 0 || me.blocked;
     const dl = $("#daily-left");
     dl.hidden = !me.daily_left; dl.textContent = me.daily_left ? `Left today: ${me.daily_left} (daily limit).` : "";
     const need = $("#need-hours"); if (need) need.hidden = me.balance_s > 0;
     if (me.sessions.length) $("#sessions").replaceChildren(...me.sessions.map((s) => row([when(s.started), s.used])));
-    if (me.ledger.length) $("#ledger").replaceChildren(...me.ledger.map((l) => row([when(l.t), kinds[l.kind] || l.kind, (l.hours > 0 ? "+" : "") + l.hours])));
+    if (me.ledger.length) $("#ledger").replaceChildren(...me.ledger.map((l) => row([when(l.t), kinds[l.kind] || l.kind, me.cph ? `${l.credits > 0 ? "+" : ""}${l.credits} credits` : (l.hours > 0 ? "+" : "") + l.hours])));
   }
 
   // ---- Start: wait for a GPU, then go to it ----
