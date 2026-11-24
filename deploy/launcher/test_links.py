@@ -151,6 +151,21 @@ def test_link_waits_for_gpu():
     claims_of(g.post(f"/api/pass/{x['id']}/start"))
 
 
+
+def test_refund_policy_pages():
+    app, _, _, _ = build()
+    c = mk(app)
+    r = c.get("/refunds")
+    assert r.status_code == 200 and "All purchases are final" in r.text and "Charged twice" in r.text
+    assert "200 credits = 60 minutes" in r.text
+    home = c.get("/").text
+    assert 'href="/refunds"' in home and "Can I get a refund?" in home
+    terms = c.get("/terms").text
+    assert "All purchases are final" in terms and "refund rules" not in terms and "Credits and payment" in terms
+    _, user = clients(app)
+    assert "All purchases are final: no refunds or cancellations once paid." in user.get("/app").text
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -207,7 +207,8 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
             return page(tpl, request)
         return view
 
-    for path, tpl in (("/terms", "terms.html"), ("/privacy", "privacy.html"), ("/acceptable-use", "aup.html")):
+    for path, tpl in (("/terms", "terms.html"), ("/privacy", "privacy.html"), ("/acceptable-use", "aup.html"),
+                      ("/refunds", "refunds.html")):
         app.add_api_route(path, static_page(tpl), methods=["GET"], response_class=HTMLResponse)
 
     @app.get("/healthz")

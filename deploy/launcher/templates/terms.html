@@ -2,7 +2,7 @@
 {% block title %}Terms · {{ S.brand }}{% endblock %}
 {% block main %}
 <section class="page"><div class="wrap legal">
-  <p class="draft">Draft for review by a lawyer before launch: the operator's legal name, address, refund rules, liability limits and governing law still need to be decided.</p>
+  <p class="draft">Draft for review by a lawyer before launch: the operator's legal name, address, liability limits and governing law still need to be decided.</p>
   <h1>Terms of service</h1>
 
   <h2>The service</h2>
@@ -15,12 +15,12 @@
     <li>You must follow the <a href="/acceptable-use">acceptable use policy</a>. Breaking it can lead to suspension or closure of your account.</li>
   </ul>
 
-  <h2>Hours and payment</h2>
+  <h2>{{ "Credits" if cph else "Hours" }} and payment</h2>
   <ul>
-    <li>You buy hours in packs. Time is counted only while your camera is streaming to the service, to the second.</li>
-    <li>Bought hours stay on your account while the service runs. Hours from invite codes or given by us are free and have no cash value.</li>
+    <li>You buy {{ "credits" if cph else "hours" }} in packs{% if cph %} ({{ cph|int }} credits = 60 minutes of streaming){% endif %}. They are used only while your camera is streaming to the service, counted to the second.</li>
+    <li>Bought {{ "credits" if cph else "hours" }} stay on your account while the service runs. {{ "Credits" if cph else "Hours" }} from invite codes, studio links or given by us are free and have no cash value.</li>
     <li>Payments are processed by Razorpay. We don't see or store your card or bank details.</li>
-    <li>Refunds: the rules are still to be decided and will be stated here before launch.</li>
+    <li>All purchases are final: once paid, they are not cancelled or refunded, including unused {{ "credits" if cph else "hours" }}. You can use them in your own time; they don't expire unless the package says "use within" a number of days. Failed, double or uncredited payments are the exceptions, see the <a href="/refunds">cancellation and refund policy</a>.</li>
   </ul>
 
   <h2>Your content</h2>
