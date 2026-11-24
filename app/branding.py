@@ -19,6 +19,7 @@ _SWAP = {
 }
 _ENH = {
     "gfpgan_1.4": ("clarity", "Face clarity", "sharper skin and eyes"),
+    "gpen_bfr_512": ("clarity-hd", "Face clarity HD", "more fine detail"),
 }
 _HIDDEN_STATS = ("swap_provider", "encoder", "batch", "workers", "pid")
 
