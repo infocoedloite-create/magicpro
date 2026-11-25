@@ -118,6 +118,70 @@ function setScreenShape(w, h) {
   sc.style.setProperty("--arh", h);
 }
 
+// Phones: every camera frame becomes the same upright 3:4 portrait picture, however the phone is held.
+// The browser turns the camera image only when the screen rotates; held upside down or with rotation
+// lock, the face would arrive sideways. The tilt sensor says where "up" is, and the frame is turned
+// the rest of the way before it is sent. Fixed size, so the stream never changes shape mid-session.
+const PORTRAIT = { "720p": [720, 960], "1080p": [1080, 1440] };
+const tilt = { rot: 0, on: false };   // clockwise degrees still needed to make the picture upright
+
+function tiltFromSensor(beta, gamma, screenAngle) {
+  // gravity in device coordinates (x to the right edge, y to the top edge), from the W3C angles
+  const b = (beta * Math.PI) / 180, g = (gamma * Math.PI) / 180;
+  const gx = Math.sin(g) * Math.cos(b), gy = -Math.sin(b);
+  if (Math.hypot(gx, gy) < 0.5) return null;                      // lying flat: no clear "up"
+  const up = (Math.atan2(-gx, -gy) * 180) / Math.PI;               // world up, degrees clockwise from the top edge
+  return (((screenAngle - up) % 360) + 360) % 360;                 // what the screen rotation hasn't covered
+}
+function snapTilt(raw, current) {
+  const q = (Math.round(raw / 90) % 4) * 90;
+  const off = Math.min(Math.abs(raw - q), 360 - Math.abs(raw - q));
+  return q !== current && off < 30 ? q : current;                  // switch only well past the 45° line
+}
+function screenAngle() {
+  return (screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0;
+}
+function watchTilt() {
+  if (tilt.on || !("DeviceOrientationEvent" in window)) return;
+  tilt.on = true;
+  window.addEventListener("deviceorientation", (e) => {
+    if (e.beta == null || e.gamma == null) return;
+    const raw = tiltFromSensor(e.beta, e.gamma, screenAngle());
+    if (raw != null) tilt.rot = snapTilt(raw, tilt.rot);
+  });
+}
+async function askTilt() {
+  // iPhone and iPad ask first (must run straight from the tap on Start camera)
+  try {
+    if (typeof DeviceOrientationEvent?.requestPermission === "function") {
+      if ((await DeviceOrientationEvent.requestPermission()) !== "granted") return;
+    }
+  } catch { return; }
+  watchTilt();
+}
+
+function phoneFramer(ow, oh) {
+  const canvas = "OffscreenCanvas" in window ? new OffscreenCanvas(ow, oh) : Object.assign(document.createElement("canvas"), { width: ow, height: oh });
+  const ctx = canvas.getContext("2d");
+  return {
+    canvas, width: ow, height: oh,
+    draw(src, sw, sh, rot = tilt.rot) {
+      if (!sw || !sh) return false;
+      const turned = rot % 180 !== 0;
+      const rw = turned ? sh : sw, rh = turned ? sw : sh;
+      const k = Math.max(ow / rw, oh / rh);                          // fill the frame, crop the overflow (centred)
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, ow, oh);
+      ctx.translate(ow / 2, oh / 2);
+      ctx.rotate((rot * Math.PI) / 180);
+      ctx.scale(k, k);
+      ctx.drawImage(src, -sw / 2, -sh / 2, sw, sh);
+      return true;
+    },
+  };
+}
+
 // Camera frames as VideoFrames, one at a time: the newest frame when the reader asks for one.
 async function cameraFrames(track) {
   if ("MediaStreamTrackProcessor" in window) {
@@ -152,8 +216,16 @@ async function startBrowser() {
   if (!window.isSecureContext || !navigator.mediaDevices) {
     throw new Error("The browser only allows the webcam on https:// or localhost. Open this page through the SSH tunnel or the https link.");
   }
+  if (touch) await askTilt();                                        // first: it needs the tap's permission
   let [w, h] = state.settings.resolution === "1080p" ? [1920, 1080] : [1280, 720];
-  if (touch && matchMedia("(orientation: portrait)").matches) [w, h] = [h, w];   // phone held upright
+  if (touch) {
+    // phones: ask for a 4:3 camera; the framer sends a fixed 3:4 portrait picture whichever way it's held
+    [w, h] = state.settings.resolution === "1080p" ? [1920, 1440] : [1280, 960];
+    if (matchMedia("(orientation: portrait)").matches) [w, h] = [h, w];
+    bs.framer = phoneFramer(...(PORTRAIT[state.settings.resolution] || PORTRAIT["720p"]));
+  } else {
+    bs.framer = null;
+  }
   const cam = localStorage.bcam ? { deviceId: { ideal: localStorage.bcam } } : touch ? { facingMode: "user" } : {};
   bs.stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
@@ -164,7 +236,7 @@ async function startBrowser() {
     try { await startH264(); return; }
     catch (e) { console.warn("Fast stream unavailable, using compatible mode:", e); bs.ws?.close(); }
   }
-  await startJpeg(w, h);
+  await startJpeg(bs.framer ? bs.framer.width : w, bs.framer ? bs.framer.height : h);
 }
 
 /* H.264 both ways (WebCodecs, hardware encode/decode): about a tenth of the bandwidth of JPEG frames */
@@ -181,7 +253,8 @@ async function pickEncoderConfig(width, height, framerate, bitrate) {
 async function startH264() {
   const track = bs.stream.getVideoTracks()[0];
   const st = track.getSettings();
-  const width = st.width & ~1, height = st.height & ~1;
+  const fr = bs.framer;
+  const width = (fr ? fr.width : st.width) & ~1, height = (fr ? fr.height : st.height) & ~1;
   const fps = state.settings.fps;
   const bitrate = Math.round(state.settings.stream_bitrate_mbps * 1e6);
   const cfg = await pickEncoderConfig(width, height, fps, bitrate);
@@ -294,8 +367,15 @@ async function startH264() {
       if (ws.bufferedAmount > budget() || ws.readyState !== 1) { bs.diag.dropSock++; frame.close(); continue; }
       const id = ++bs.sendId;
       bs.sent.set(id, performance.now());
-      const vf = new VideoFrame(frame, { timestamp: id });
-      frame.close();
+      let vf;
+      if (fr) {   // phones: the upright 3:4 picture
+        fr.draw(frame, frame.displayWidth, frame.displayHeight);
+        frame.close();
+        vf = new VideoFrame(fr.canvas, { timestamp: id });
+      } else {
+        vf = new VideoFrame(frame, { timestamp: id });
+        frame.close();
+      }
       encoder.encode(vf, { keyFrame: needKey || id % (fps * 2) === 0 });
       needKey = false;
       vf.close();
@@ -412,7 +492,13 @@ async function pump() {
   }
   bs.busy = true;
   try {
-    bs.capCtx.drawImage($("#cam"), 0, 0, bs.cap.width, bs.cap.height);
+    const cam = $("#cam");
+    if (bs.framer) {   // phones: the upright 3:4 picture
+      bs.framer.draw(cam, cam.videoWidth, cam.videoHeight);
+      bs.capCtx.drawImage(bs.framer.canvas, 0, 0);
+    } else {
+      bs.capCtx.drawImage(cam, 0, 0, bs.cap.width, bs.cap.height);
+    }
     const blob = await new Promise((r) => bs.cap.toBlob(r, "image/jpeg", parseInt($("#send-q").value, 10) / 100));
     if (!blob || !bs.running) return;
     const id = ++bs.sendId;
