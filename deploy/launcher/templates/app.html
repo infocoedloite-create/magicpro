@@ -48,6 +48,14 @@
         </div>
 
         <div class="box">
+          <h2>OBS Studio link</h2>
+          <p class="muted">Add it in OBS as a <b>Browser</b> source. It shows only your swapped video while you stream, and stays the same for every session.</p>
+          <div class="form-row"><label for="obs-url">Browser source URL<input id="obs-url" readonly placeholder="Loading…"></label>
+            <button class="btn" id="obs-copy" type="button">Copy the link</button></div>
+          <p class="small muted">In OBS: Sources → + → Browser → paste the URL, set Width and Height to your studio's size (1280 × 720, 1920 × 1080, or 720 × 960 from a phone). Keep the link private: anyone with it can watch while you stream. <button class="link" id="obs-new" type="button">Make a new link</button> (the old one stops working).</p>
+        </div>
+
+        <div class="box">
           <h2>Invite code</h2>
           <form class="form-row" id="redeem">
             <label for="code">Code from your invite<input id="code" name="code" autocomplete="off" placeholder="AB12-CD34-EF56" required></label>

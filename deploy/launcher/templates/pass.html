@@ -39,6 +39,13 @@
         <p class="notice bad" id="start-error" role="alert" hidden></p>
         <div class="actions" id="start-row" {% if p.price_inr and not p.paid %}hidden{% endif %}><button class="btn primary big" id="start" type="button" {% if p.state == "upcoming" %}disabled{% endif %}>Start the studio</button>
           <button class="btn ghost big" id="cancel" type="button" hidden>Cancel</button></div>
+        {% if mine and p.used %}
+        <div class="obs-box">
+          <p class="small muted"><b>OBS Studio:</b> add a Browser source with this URL to show only the swapped video while you stream.</p>
+          <div class="form-row"><label for="obs-url">Browser source URL<input id="obs-url" readonly placeholder="Loading…"></label>
+            <button class="btn" id="obs-copy" type="button">Copy the link</button></div>
+        </div>
+        {% endif %}
         <p class="small muted">Use only your own face or a face you have written permission to use. See the <a href="/acceptable-use">acceptable-use rules</a>.</p>
       {% endif %}
     </div>

@@ -70,6 +70,7 @@ class H264Session:
         self.encoder_name = ""
         self.t0 = time.perf_counter()
         self.n_in = self.n_out = 0           # frames decoded / processed since the last guard check
+        self.viewers = []                    # OBS browser sources watching this stream (add_viewer)
         # Several frames of this stream are processed at once: the GPU work of one overlaps the
         # CPU work of the next, so the frame rate is no longer capped at 1 / (time per frame).
         # measured, 1 stream 720p + GFPGAN: 1 worker 16 fps, 2 -> 28, 3 -> 38, 4 -> 47 fps
@@ -215,3 +216,14 @@ class H264Session:
             payload = HEADER.pack(1, 1 if pkt.is_keyframe else 0, fid) + bytes(pkt)
             fut = asyncio.run_coroutine_threadsafe(self.send_bytes(payload), self.loop)
             fut.result(timeout=5)       # backpressure: never queue more than the socket takes
+            for v in list(self.viewers):
+                v.offer(payload, pkt.is_keyframe)
+
+    def add_viewer(self, viewer):
+        """An OBS viewer gets the same encoded video as the user's page: no extra GPU work."""
+        self.viewers.append(viewer)
+        self.force_key = True           # it can only start decoding at a keyframe
+
+    def remove_viewer(self, viewer):
+        if viewer in self.viewers:
+            self.viewers.remove(viewer)

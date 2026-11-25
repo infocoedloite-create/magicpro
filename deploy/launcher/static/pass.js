@@ -58,6 +58,15 @@
       rzp.open();
     } catch (e) { show(msg, e.message); pay.disabled = false; }
   });
+  // ---- OBS Studio link (only in the browser this link belongs to) ----
+  if ($("#obs-url")) {
+    fetch(`/api/pass/${encodeURIComponent(pid)}/obs`).then((r) => r.json()).then((r) => { if (r.url) $("#obs-url").value = r.url; }).catch(() => {});
+    $("#obs-copy").addEventListener("click", async () => {
+      $("#obs-url").select();
+      try { await navigator.clipboard.writeText($("#obs-url").value); $("#obs-copy").textContent = "Copied"; } catch { document.execCommand("copy"); }
+      setTimeout(() => { $("#obs-copy").textContent = "Copy the link"; }, 1500);
+    });
+  }
   if (qs.has("reconnect")) {
     history.replaceState(null, "", location.pathname);
     btn.click();

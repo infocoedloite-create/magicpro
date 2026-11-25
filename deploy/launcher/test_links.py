@@ -310,6 +310,50 @@ def test_legal_pages_put_responsibility_on_the_user():
     assert "operated by Example Media Pvt Ltd" in t2 and "Grievance officer: A. Officer" in t2
 
 
+def test_obs_link_follows_the_live_session():
+    import hmac as _h
+    from urllib.parse import parse_qs, urlparse
+    from test_web import sign_in
+    app, db, pool, _ = build()
+    u = sign_in(mk(app), "o1x", "obs@example.com")
+    db.credit("o1x", 3600, "grant", "g-obs")
+    url = u.get("/api/obs-link").json()["url"]
+    assert url.startswith(f"{SITE}/obs/") and u.get("/api/obs-link").json()["url"] == url      # stable
+    key = url.rsplit("/", 1)[1]
+    page = mk(app).get(f"/obs/{key}")
+    assert page.status_code == 200 and "VideoDecoder" in page.text and "background: transparent" in page.text
+    assert mk(app).get(f"/api/obs/{key}/where").json() == {"live": False}                  # nobody streaming
+    c = claims_of(u.post("/api/start"))
+    w = mk(app).get(f"/api/obs/{key}/where").json()
+    assert w["live"] is True and w["ws"].startswith("wss://n7.trycloudflare.com/ws/view?"), w
+    q = {k: v[0] for k, v in parse_qs(urlparse(w["ws"]).query).items()}
+    assert q["sid"] == c["sid"] and int(q["exp"]) <= c["exp"]
+    want = _h.new(SECRET.encode(), f"view|{q['sid']}|{q['exp']}".encode(), hashlib.sha256).hexdigest()
+    assert q["t"] == want                                                                    # what the GPU checks
+    # the session ends (e.g. an admin turned the GPU off): the link waits again
+    db.end_sessions_of("o1x", "admin")
+    assert mk(app).get(f"/api/obs/{key}/where").json() == {"live": False}
+    # a new link replaces the old one
+    new = u.post("/api/obs-link/new").json()["url"]
+    assert new != url and mk(app).get(f"/obs/{key}").status_code == 404
+    assert mk(app).get(f"/api/obs/{key}/where").status_code == 404
+    assert mk(app).get("/api/obs-link").status_code == 401                                  # signed-in users only
+
+
+def test_studio_link_obs_only_in_its_browser():
+    app, db, pool, _ = build()
+    owner, _ = clients(app)
+    x = owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 30}).json()
+    g, other = mk(app), mk(app)
+    assert g.get(f"/api/pass/{x['id']}/obs").status_code == 403                             # not started yet
+    claims_of(g.post(f"/api/pass/{x['id']}/start", json={"accept": True}))
+    url = g.get(f"/api/pass/{x['id']}/obs").json()["url"]
+    assert other.get(f"/api/pass/{x['id']}/obs").status_code == 403
+    assert "OBS Studio" in g.get(f"/s/{x['id']}").text and "OBS Studio" not in other.get(f"/s/{x['id']}").text
+    key = url.rsplit("/", 1)[1]
+    assert mk(app).get(f"/api/obs/{key}/where").json()["live"] is True
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

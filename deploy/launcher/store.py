@@ -269,6 +269,26 @@ class Store:
             v.set("users", sub, u)
         self.b.run(fn)
 
+    def set_obs_key(self, kind, doc_id, key):
+        """kind: users | passes. A new key replaces the old one, so an old OBS link stops working."""
+        def fn(v):
+            d = v.get(kind, doc_id)
+            if d is None:
+                raise StoreError("Not found.")
+            d["obs_key"] = key
+            v.set(kind, doc_id, d)
+        self.b.run(fn)
+
+    def find_obs(self, key):
+        """-> ("user", user) or ("pass", pass) for an OBS link key, or (None, None)."""
+        if not key:
+            return None, None
+        for kind, coll in (("user", "users"), ("pass", "passes")):
+            rows = self.b.query(coll, [("obs_key", "==", key)], limit=1)
+            if rows:
+                return kind, rows[0]
+        return None, None
+
     def accept_pass_terms(self, pid, version):
         def fn(v):
             x = v.get("passes", pid)

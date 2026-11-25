@@ -100,5 +100,22 @@
     } catch (err) { show($("#redeem-msg"), err.message, "bad"); }
   });
 
+  // ---- OBS Studio link ----
+  async function obs(path, post) {
+    try {
+      const r = post ? await call(path, {}) : await call(path);
+      $("#obs-url").value = r.url;
+    } catch (e) { $("#obs-url").value = ""; $("#obs-url").placeholder = e.message; }
+  }
+  $("#obs-copy").addEventListener("click", async () => {
+    $("#obs-url").select();
+    try { await navigator.clipboard.writeText($("#obs-url").value); $("#obs-copy").textContent = "Copied"; } catch { document.execCommand("copy"); }
+    setTimeout(() => { $("#obs-copy").textContent = "Copy the link"; }, 1500);
+  });
+  $("#obs-new").addEventListener("click", () => {
+    if (confirm("Make a new OBS link? The old link stops working: paste the new one into OBS.")) obs("/api/obs-link/new", true);
+  });
+  obs("/api/obs-link");
+
   refresh().catch(() => {});
 })();

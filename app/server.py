@@ -325,6 +325,86 @@ async def stream(ws: WebSocket):
             engine.stats.update(status="idle", fps=0.0)
 
 
+LIVE = {}   # session id -> H264Session, for OBS viewers (/ws/view)
+
+
+def view_token(sid, exp):
+    """The website signs OBS viewer access to one session: hex hmac_sha256(secret, "view|sid|exp")."""
+    return hmac.new(auth.SECRET.encode(), f"view|{sid}|{exp}".encode(), hashlib.sha256).hexdigest()
+
+
+class Viewer:
+    """One OBS browser source. A slow viewer skips frames until the next keyframe and never holds
+    up the user's own stream."""
+
+    def __init__(self, loop):
+        self.loop, self.q, self.need_key = loop, asyncio.Queue(maxsize=45), True
+
+    def offer(self, payload, key):        # called from the encoder thread
+        self.loop.call_soon_threadsafe(self._put, payload, key)
+
+    def _put(self, payload, key):
+        if self.need_key and not key:
+            return
+        if self.q.full():
+            while not self.q.empty():
+                self.q.get_nowait()
+            self.need_key = not key
+            if not key:
+                return
+        self.need_key = False
+        self.q.put_nowait(payload)
+
+
+@app.websocket("/ws/view")
+async def view_stream(ws: WebSocket, sid: str = "", exp: str = "", t: str = ""):
+    """OBS browser source: watch one session's swapped video, with a token from the website."""
+    try:
+        ok = HOSTED and float(exp) > time.time() and hmac.compare_digest(view_token(sid, exp), t)
+    except ValueError:
+        ok = False
+    if not ok:
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    for _ in range(30):                   # the studio may still be connecting
+        if sid in LIVE:
+            break
+        await ws.send_text(json.dumps({"t": "wait"}))
+        await asyncio.sleep(1.0)
+    session = LIVE.get(sid)
+    if session is None:
+        await ws.close(code=4404)
+        return
+    viewer = Viewer(asyncio.get_running_loop())
+    session.add_viewer(viewer)
+
+    async def pump():
+        while True:
+            await ws.send_bytes(await viewer.q.get())
+
+    sender = asyncio.create_task(pump())
+    try:
+        while LIVE.get(sid) is session and not sender.done():
+            try:
+                msg = await asyncio.wait_for(ws.receive(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("text") and '"kf"' in msg["text"]:
+                session.force_key = True
+    except Exception:  # noqa: BLE001  viewer went away
+        pass
+    finally:
+        sender.cancel()
+        session.remove_viewer(viewer)
+        try:
+            await ws.close(code=4410)     # session over: the page asks the website where to go next
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @app.websocket("/ws/h264")
 async def stream_h264(ws: WebSocket):
     """Browser WebCodecs mode: H.264 in, swapped H.264 out (see app/h264stream.py)."""
@@ -340,6 +420,8 @@ async def stream_h264(ws: WebSocket):
     if claims:
         auth.sessions.open(claims)
     session = H264Session(engine, asyncio.get_running_loop(), ws.send_bytes, ws.send_text, space=space)
+    if claims:
+        LIVE[claims["sid"]] = session
     watcher = asyncio.create_task(end_when_due(ws, claims)) if claims else None
     try:
         while True:
@@ -357,6 +439,8 @@ async def stream_h264(ws: WebSocket):
     finally:
         if watcher:
             watcher.cancel()
+        if claims and LIVE.get(claims["sid"]) is session:
+            del LIVE[claims["sid"]]
         await run_in_threadpool(session.close)
         engine.browser_clients -= 1
         if claims:

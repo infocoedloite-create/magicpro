@@ -10,6 +10,7 @@ streams. The pool autoscaler is pool.py.
 Configuration (env; secrets from Secret Manager): see Settings below and the README.
 """
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -984,6 +985,64 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         live = db.end_sessions_of(f"pass:{pid}", "admin", ONLINE_WINDOW)
         db.audit(a["email"], "revoke_link", pid, f"withdrawn, {len(live)} live session(s) ended")
         return {"ok": True, "ended": len(live)}
+
+    # ---------------- OBS browser source: a fixed link that shows the live swapped video ----------------
+    def obs_url(key):
+        return f"{S.site_url}/obs/{key}"
+
+    @app.get("/api/obs-link")
+    def obs_link(request: Request):
+        u = need_user(request, allow_blocked=True)
+        key = u.get("obs_key")
+        if not key:
+            key = secrets.token_urlsafe(18)
+            db.set_obs_key("users", u["sub"], key)
+        return {"url": obs_url(key)}
+
+    @app.post("/api/obs-link/new")
+    def obs_link_new(request: Request):
+        u = need_user(request, allow_blocked=True)
+        key = secrets.token_urlsafe(18)
+        db.set_obs_key("users", u["sub"], key)
+        return {"url": obs_url(key)}
+
+    @app.get("/api/pass/{pid}/obs")
+    def pass_obs_link(request: Request, pid: str):
+        """The OBS link of a studio link, for the browser the link belongs to."""
+        x = db.get_pass(pid)
+        cookie = cookies.loads(request.cookies.get(PASS_COOKIE + pid))
+        if not x or not cookie or not x.get("device") or \
+                x["device"] != hashlib.sha256(f"{pid}|{cookie.get('dk', '')}".encode()).hexdigest():
+            raise HTTPException(403, "Start the studio from this link in this browser first.")
+        key = x.get("obs_key")
+        if not key:
+            key = secrets.token_urlsafe(18)
+            db.set_obs_key("passes", pid, key)
+        return {"url": obs_url(key)}
+
+    @app.get("/obs/{key}", response_class=HTMLResponse)
+    def obs_page(key: str):
+        kind, _ = db.find_obs(key)
+        if not kind:
+            raise HTTPException(404, "This OBS link doesn't exist or was replaced.")
+        return HTMLResponse(jenv.get_template("obs.html").render(S=S, key=key), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/obs/{key}/where")
+    def obs_where(key: str):
+        """Where the link's live session is right now, with a short token the GPU accepts for it."""
+        kind, doc = db.find_obs(key)
+        if not kind:
+            raise HTTPException(404, "unknown link")
+        sub = doc["sub"] if kind == "user" else f"pass:{doc['id']}"
+        now = time.time()
+        for sess in db.list_sessions(sub, limit=5):
+            if sess.get("ended") or float(sess.get("exp") or 0) <= now or not sess.get("gpu_base"):
+                continue
+            exp = str(int(min(float(sess["exp"]), now + 6 * 3600)))
+            t = hmac.new(S.session_secret.encode(), f"view|{sess['sid']}|{exp}".encode(), hashlib.sha256).hexdigest()
+            base = sess["gpu_base"].replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+            return {"live": True, "ws": f"{base}/ws/view?sid={sess['sid']}&exp={exp}&t={t}"}
+        return {"live": False}
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
