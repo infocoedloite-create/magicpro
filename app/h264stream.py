@@ -69,6 +69,7 @@ class H264Session:
         self.encoder = None
         self.encoder_name = ""
         self.t0 = time.perf_counter()
+        self.n_in = self.n_out = 0           # frames decoded / processed since the last guard check
         # Several frames of this stream are processed at once: the GPU work of one overlaps the
         # CPU work of the next, so the frame rate is no longer capped at 1 / (time per frame).
         # measured, 1 stream 720p + GFPGAN: 1 worker 16 fps, 2 -> 28, 3 -> 38, 4 -> 47 fps
@@ -107,6 +108,25 @@ class H264Session:
     def _text(self, obj):
         asyncio.run_coroutine_threadsafe(self.send_text(json.dumps(obj)), self.loop)
 
+    # ---------- frame-rate guard (app/fpsguard.py) ----------
+    def _guard_tick(self):
+        now = time.perf_counter()
+        last = getattr(self, "_guard_t", None)
+        if last is None:
+            self._guard_t = now
+            return
+        if now - last < 1.0:
+            return
+        dt, n_in, n_out = now - last, self.n_in, self.n_out
+        self._guard_t, self.n_in, self.n_out = now, 0, 0
+        s = (self.track.space or self.engine.space).s
+        g = self.track.guard
+        same = lambda a, b: self.engine.quality(s, a) == self.engine.quality(s, b)  # noqa: E731
+        if g.update(n_in / dt, n_out / dt, s.fps, same):
+            note = "" if g.level == 0 else "Quality lowered automatically to keep the frame rate"
+            print(f"[fps guard] level {g.level}: in {n_in / dt:.1f} fps, out {n_out / dt:.1f} fps, target {s.fps}", flush=True)
+            self._text({"t": "q", "level": g.level, "note": note})
+
     # ---------- stage 1: decode ----------
     def _decode_loop(self):
         dec = av.CodecContext.create("h264", "r")
@@ -135,6 +155,8 @@ class H264Session:
                 with self.dec_cond:
                     self.decoded = (fid, bgr)       # older undecoded-but-unprocessed frames are dropped
                     self.dec_cond.notify()
+                self.n_in += 1
+                self._guard_tick()
 
     # ---------- stage 2: GPU swap ----------
     def _process_loop(self):
@@ -155,6 +177,7 @@ class H264Session:
                     self.last_processed_id = fid
                     self.processed = (fid, out)
                     self.enc_cond.notify()
+                    self.n_out += 1
 
     # ---------- stage 3: encode and send ----------
     def _encode_loop(self):

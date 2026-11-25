@@ -24,6 +24,7 @@ from .landmarks import outline_mask, polygon_mask
 
 PASS_SMOOTH = float(os.environ.get("MAGIC_PASS_SMOOTH", "0.5"))   # sigma per 128 px, input of extra passes
 DEMOSAIC = float(os.environ.get("MAGIC_DEMOSAIC", "0.3"))         # sigma per 128 px, after pixel boost
+SHARPEN_SIGMA = float(os.environ.get("MAGIC_SHARPEN_SIGMA", "1.0"))  # sigma per 128 px of the sharpening pass
 from .blending import color_match, paste_back
 from .onnx_utils import create_session, input_dtype
 
@@ -143,7 +144,7 @@ class FaceSwapper:
         return self.size * boost
 
     def swap_into(self, frame, kps, latent, mask, color_strength=0.0, boost=1, outline=None,
-                  outline_blur=0.3, keep=None, zoom=1.0, keep_poly=None, edge_detail=0.0, passes=1):
+                  outline_blur=0.3, keep=None, zoom=1.0, keep_poly=None, edge_detail=0.0, passes=1, sharpness=0.0):
         """boost > 1 = pixel boost: align the face at size*boost, split it into boost x boost
         interleaved sub-images of the model's native size, swap each and re-interleave. Gives a
         real 256/512 swap from a 128 model (mask must be output_size(boost) square).
@@ -176,6 +177,10 @@ class FaceSwapper:
             out = self._swap_crop(np.clip(src + 0.5, 0, 255).astype(np.uint8), latent, boost)
         if color_strength > 0:
             out = color_match(out, crop, mask, color_strength)
+        if sharpness > 0:
+            # crisp face without the enhancer: unsharp mask on the swapped crop (about 1 ms)
+            soft = cv2.GaussianBlur(out, (0, 0), SHARPEN_SIGMA * boost)
+            out = np.clip(cv2.addWeighted(out, 1.0 + sharpness, soft, -sharpness, 0), 0, 255)
         paste_back(frame, out, M, mask, detail=edge_detail)
 
     def _swap_crop(self, crop, latent, boost):

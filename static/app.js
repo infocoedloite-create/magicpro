@@ -308,6 +308,7 @@ async function startH264() {
       try {
         const m = JSON.parse(e.data);
         if (m.t === "kf") needKey = true;
+        if (m.t === "q") bs.qnote = m.note || "";
         if (m.t === "end") endSession(m.reason, m.web_url);
       } catch { /* ignore */ }
       return;
@@ -514,6 +515,7 @@ async function pump() {
 
 function stopBrowser() {
   bs.running = false;
+  bs.qnote = "";
   clearInterval(bs.timer);
   clearInterval(bs.abr);
   const r = bs.reader?.cancel();
@@ -630,7 +632,7 @@ function renderStats(s) {
   $("#m-swap").textContent = `${s.swap_ms ?? 0} ms`;
   $("#m-enh").textContent = `${s.enhance_ms ?? 0} ms`;
   const facts = me?.hosted ? [s.output && `output ${s.output}`].filter(Boolean)
-    : [`faces ${s.faces ?? 0}`, bs.running && bs.mode && `stream ${bs.mode === "H.264" ? "fast" : "compatible"}`, source() === "server" && s.camera && `camera ${s.camera}`, s.output && `output ${s.output}`,
+    : [bs.running && bs.qnote, `faces ${s.faces ?? 0}`, bs.running && bs.mode && `stream ${bs.mode === "H.264" ? "fast" : "compatible"}`, source() === "server" && s.camera && `camera ${s.camera}`, s.output && `output ${s.output}`,
       source() === "server" && s.vcam && `virtual cam: ${s.vcam}`].filter(Boolean);
   $("#facts").textContent = facts.join("  ·  ");
   if (s.error) showError(s.error);

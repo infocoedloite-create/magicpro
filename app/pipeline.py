@@ -21,6 +21,7 @@ from . import batcher, codec, config
 from .blending import draw_label, mouth_mask, swap_mask
 from .landmarks import Landmarks106, face_outline, mouth_polygon
 from .enhancer import FaceEnhancer
+from .fpsguard import FpsGuard, quality_at
 from .face import FaceDetector, FaceRecognizer, KpsSmoother
 from .library import FaceLibrary
 from .onnx_utils import runtime_info
@@ -92,6 +93,7 @@ class Settings:
     enhancer_blend: float = 0.8
     enhancer_fidelity: float = 0.7
     skin_texture: float = 0.7          # natural pores and micro-contrast after the enhancer (0 = off)
+    sharpness: float = 0.5             # crisp swapped face without the enhancer (unsharp mask, 0 = off)
     # preview / disclosure
     preview_width: int = 960
     preview_quality: int = 80
@@ -138,6 +140,9 @@ def resolve_swapper(name):
     return name, 1, 0.0
 
 
+# The most frames per second a stream is processed at: streams and calls don't gain from more, and
+# every extra frame is GPU time another user's stream could use (MAGIC_MAX_FPS to change it)
+MAX_FPS = int(os.environ.get("MAGIC_MAX_FPS", "30"))
 FULL_DETECT_EVERY = 5      # full-frame detection every N frames; in between, only around the last face
 
 
@@ -153,6 +158,7 @@ class TrackState:
         self.outlines = []
         self.lock = threading.Lock()
         self.space = space            # the user's settings + library (None = the local one)
+        self.guard = FpsGuard()       # lowers this stream's cost when it can't keep its frame rate
 
     def tracking(self, now, window=1.0):
         return bool(self.last_faces) and now - self.last_seen < window
@@ -272,7 +278,7 @@ class Space:
                 changed.add(k)
         if self.s.resolution not in RESOLUTIONS:
             self.s.resolution = "1080p"
-        self.s.fps = int(np.clip(self.s.fps, 15, 60))
+        self.s.fps = int(np.clip(self.s.fps, 15, MAX_FPS))
         return changed
 
     def save(self):
@@ -544,6 +550,12 @@ class Engine:
                 self._fps_t, self._fps_n = now, 0
         return out
 
+    def quality(self, s, level):
+        """The (swap model, pixel boost, enhancer on) a stream runs at a guard level (app/fpsguard.py)."""
+        model_id, boost, _ = resolve_swapper(s.swapper)
+        have_fp16 = (config.SWAPPERS / "inswapper_128_fp16.onnx").exists()
+        return quality_at(model_id, boost, bool(s.enhancer), level, have_fp16)
+
     def active_streams(self):
         return self.browser_clients + (1 if self.running else 0)
 
@@ -583,6 +595,7 @@ class Engine:
 
         emb = space.library.embedding(s.source_ids) if s.swap_enabled else None
         model_id, boost, preset_color = resolve_swapper(s.swapper)
+        model_id, boost, use_enh = self.quality(s, track.guard.level)
         swapper = self._get(self._swappers, config.SWAPPERS, FaceSwapper, model_id) if emb is not None else None
         if swapper is None:
             self.stats.update(faces=0, detect_ms=0.0, swap_ms=0.0, enhance_ms=0.0)
@@ -635,10 +648,11 @@ class Engine:
         for f, o, mp in zip(faces, outlines, mouths):
             swapper.swap_into(frame, f.kps, latent, mask, color, boost, outline=o,
                               outline_blur=s.mask_blur, keep=keep, zoom=s.swap_zoom,
-                              keep_poly=mp, edge_detail=s.edge_detail, passes=max(1, min(3, s.swap_passes)))
+                              keep_poly=mp, edge_detail=s.edge_detail, passes=max(1, min(3, s.swap_passes)),
+                              sharpness=0.0 if use_enh else max(0.0, min(1.5, s.sharpness)))
         t2 = time.perf_counter()
 
-        enhancer = self._get(self._enhancers, config.ENHANCERS, FaceEnhancer, s.enhancer)
+        enhancer = self._get(self._enhancers, config.ENHANCERS, FaceEnhancer, s.enhancer) if use_enh else None
         if enhancer is not None and faces:
             for f, o in zip(faces, outlines):
                 enhancer.enhance_into(frame, f.kps, s.enhancer_blend, s.mask_blur, s.enhancer_fidelity, outline=o,

@@ -112,6 +112,7 @@
           </select></label>
         <label class="range"><span>Real mouth area <output></output></span><input type="range" data-key="mouth_size" min="0.8" max="1.4" step="0.05"></label>
         <label class="range"><span>Real skin texture at the edge <output></output></span><input type="range" data-key="edge_detail" min="0" max="1.5" step="0.1"></label>
+        <label class="range"><span>Sharpness (when Face clarity is off) <output></output></span><input type="range" data-key="sharpness" min="0" max="1.5" step="0.05"></label>
         <label class="range"><span>Skin tone match <output></output></span><input type="range" data-key="color_match" min="0" max="1" step="0.05"></label>
       </section>
 
@@ -136,7 +137,7 @@
           <label class="field"><span>Resolution</span>
             <select data-key="resolution"><option value="720p">720p · 1280×720</option><option value="1080p">1080p · 1920×1080</option></select></label>
           <label class="field"><span>Frame rate</span>
-            <select data-key="fps"><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
+            <select data-key="fps"><option value="30">30 fps</option><option value="25">25 fps</option></select></label>
         </div>
         <label class="field server-only"><span>Capture backend</span>
           <select data-key="camera_backend"><option value="dshow">DirectShow</option><option value="msmf">Media Foundation</option><option value="any">Auto</option></select></label>
