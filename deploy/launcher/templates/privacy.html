@@ -2,7 +2,6 @@
 {% block title %}Privacy · {{ S.brand }}{% endblock %}
 {% block main %}
 <section class="page"><div class="wrap legal">
-  <p class="draft">Draft for review by a lawyer before launch, with the Digital Personal Data Protection Act, 2023 in mind: the operator's name, the grievance officer and retention periods still need to be filled in.</p>
   <h1>Privacy policy</h1>
 
   <h2>What we collect</h2>
@@ -23,7 +22,7 @@
   <ul>
     <li>See the data we hold about you, correct it, or ask us to delete it. Deletion removes your account, balance, history and photos; payment records are kept as long as tax law requires, without your e-mail.</li>
     <li>Withdraw consent at any time by deleting your photos or your account.</li>
-    <li>{% if S.support_email %}Write to <a href="mailto:{{ S.support_email }}">{{ S.support_email }}</a>{% else %}Contact us through the address on this site{% endif %} for any of these. A grievance officer will be named here before launch.</li>
+    <li>{% if S.support_email %}Write to <a href="mailto:{{ S.support_email }}">{{ S.support_email }}</a>{% else %}Contact us through the address on this site{% endif %} for any of these. {% if S.grievance_officer %}Grievance officer: {{ S.grievance_officer }}.{% endif %}</li>
   </ul>
 
   <h2>Cookies</h2>

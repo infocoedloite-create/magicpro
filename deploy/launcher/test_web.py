@@ -68,7 +68,7 @@ def build(key_id="rzp_test_abc", mode="test", confirm=""):
     return app, vast, pool
 
 
-def sign_in(client, sub, email, name="Test User"):
+def sign_in(client, sub, email, name="Test User", accept=True):
     r = client.get("/login?next=/app", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("https://accounts.google.com/")
     q = parse_qs(urlparse(r.headers["location"]).query)
@@ -76,6 +76,8 @@ def sign_in(client, sub, email, name="Test User"):
     fg.pending_nonce, fg.who = q["nonce"][0], {"sub": sub, "email": email, "name": name}
     r = client.get(f"/auth/callback?code=abc&state={q['state'][0]}", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/app", (r.status_code, r.headers.get("location"))
+    if accept:
+        assert client.post("/api/accept-terms", json={"version": main.TERMS_VERSION}).status_code == 200
     return client
 
 
@@ -104,7 +106,7 @@ def test_public_pages():
         assert word not in text, f"home page mentions {word}"
     for path in ("/terms", "/privacy", "/acceptable-use"):
         r = c.get(path)
-        assert r.status_code == 200 and "Draft for review by a lawyer" in r.text, path
+        assert r.status_code == 200 and "Draft" not in r.text, path
     assert "written consent" in c.get("/acceptable-use").text
     assert c.get("/app", follow_redirects=False).headers["location"] == "/login?next=/app"
     assert c.get("/api/me").status_code == 401

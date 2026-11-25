@@ -34,6 +34,7 @@ import webauth
 HERE = Path(__file__).resolve().parent
 COOKIE, OAUTH_COOKIE = "mp_web", "mp_oauth"
 COOKIE_DAYS = 30
+TERMS_VERSION = "2026-11-25"   # change it when the terms change: everyone accepts again before their next session
 ONLINE_WINDOW = 90          # a session that reported streaming within this many seconds is "online"
 PASS_COOKIE = "mp_pass_"    # + link id: binds a one-time studio link to the browser that first started it
 
@@ -47,6 +48,11 @@ class Settings:
     # owners: always admins, can't be demoted from the admin page
     admin_emails: set = field(default_factory=lambda: {e.strip().lower() for e in os.environ.get("ADMIN_EMAILS", "").split(",") if e.strip()})
     support_email: str = os.environ.get("SUPPORT_EMAIL", "")
+    # shown in the terms when set: who runs the service, the grievance officer (IT Rules 2021), court city
+    operator_name: str = os.environ.get("OPERATOR_NAME", "")
+    operator_address: str = os.environ.get("OPERATOR_ADDRESS", "")
+    grievance_officer: str = os.environ.get("GRIEVANCE_OFFICER", "")
+    jurisdiction: str = os.environ.get("JURISDICTION", "")
     brand: str = os.environ.get("BRAND_NAME", "Magic Pro")
 
     @property
@@ -153,6 +159,8 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         public = [p for p in packs if not p.get("admin_only")]
         rate = cph()
         html = jenv.get_template(name).render(S=S, user=user, is_admin=is_admin(user), packs=packs, cph=rate,
+                                              terms_version=TERMS_VERSION,
+                                              terms_ok=bool(user and user.get("terms_v") == TERMS_VERSION),
                                               fmt=lambda sec: fmt_balance(sec, rate), ist=ist,
                                               min_price=min((p["price_inr"] for p in public), default=0),
                                               test_mode=not rp.live, **ctx)
@@ -320,7 +328,16 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
                 "ledger": [{"t": r["t"], "kind": r["kind"], "hours": round(r["seconds"] / 3600, 2), "note": r.get("note", ""),
                             "credits": credits(r["seconds"], rate) if rate else None}
                            for r in ledger],
-                "pay_problem": rp.problem(), "test_mode": not rp.live}
+                "pay_problem": rp.problem(), "test_mode": not rp.live,
+                "terms_ok": u.get("terms_v") == TERMS_VERSION, "terms_version": TERMS_VERSION}
+
+    @app.post("/api/accept-terms")
+    def accept_terms(request: Request, body: dict = Body(default={})):
+        u = need_user(request, allow_blocked=True)
+        if body.get("version") != TERMS_VERSION:
+            raise HTTPException(409, "The terms have changed. Reload the page and read them again.")
+        db.accept_terms(u["sub"], TERMS_VERSION)
+        return {"ok": True}
 
     @app.post("/api/redeem")
     def redeem(request: Request, body: dict = Body(...)):
@@ -347,6 +364,8 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
             last = await run_in_threadpool(db.get_session, u["active_sid"])
             if last and last.get("ended_by") == "admin":
                 raise HTTPException(409, "Your session was ended because the studio was switched off. Press Start the studio to begin again.")
+        if u.get("terms_v") != TERMS_VERSION:
+            raise HTTPException(428, "Tick the box to accept the terms and the acceptable use policy first.")
         bal = float(u.get("balance_s", 0))
         if bal <= 0:
             raise HTTPException(402, f"You have no {'credits' if cph() else 'hours'} left. Buy a package to continue.")
@@ -534,6 +553,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         if not u:
             raise HTTPException(404, "No such user.")
         return {**user_row(u), "limits": db.user_limits(u), "overrides": u.get("limits") or {},
+                "terms": {"version": u.get("terms_v"), "at": u.get("terms_at"), "current": u.get("terms_v") == TERMS_VERSION},
                 "day_used": hms(u.get("day_used_s", 0)),
                 "expiring": [{"hours": round(x["left"] / 3600, 2), "expires": x["exp"]} for x in u.get("lots", [])],
                 "ledger": db.list_ledger(sub, 100), "orders": db.list_orders(sub, 50),
@@ -795,6 +815,15 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
             out["open_by_ist"] = ist(x["open_by"])
         return out
 
+    async def pass_terms(pid, body):
+        """A studio link guest accepts the terms (a tick box) before paying or starting; stored on the link."""
+        x = await run_in_threadpool(db.get_pass, pid)
+        if x and x.get("terms_v") == TERMS_VERSION:
+            return
+        if not body.get("accept"):
+            raise HTTPException(428, "Tick the box to accept the terms and the acceptable use policy first.")
+        await run_in_threadpool(db.accept_pass_terms, pid, TERMS_VERSION)
+
     @app.get("/s/{pid}", response_class=HTMLResponse)
     def pass_page(request: Request, pid: str):
         x = db.get_pass(pid)
@@ -809,6 +838,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         apply_pool_limits(lim)
         if lim.get("maintenance"):
             raise HTTPException(503, "Service is paused, try again later.")
+        await pass_terms(pid, body)
         cookie = cookies.loads(request.cookies.get(PASS_COOKIE + pid))
         dk = (cookie or {}).get("dk") or secrets.token_urlsafe(24)
         device = hashlib.sha256(f"{pid}|{dk}".encode()).hexdigest()
@@ -854,7 +884,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         return resp
 
     @app.post("/api/pass/{pid}/order")
-    async def pass_order(request: Request, pid: str):
+    async def pass_order(request: Request, pid: str, body: dict = Body(default={})):
         """A paid studio link: create the Razorpay order. Paying binds the link to this browser."""
         x = await run_in_threadpool(db.get_pass, pid)
         if not x:
@@ -862,6 +892,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None)
         price = float(x.get("price_inr") or 0)
         if price <= 0:
             raise HTTPException(400, "This link is free.")
+        await pass_terms(pid, body)
         if x.get("paid"):
             raise HTTPException(409, "This link is already paid for.")
         st = storemod.pass_state(x, time.time())

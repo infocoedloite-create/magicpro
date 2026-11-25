@@ -2,9 +2,19 @@
 {% block title %}Acceptable use · {{ S.brand }}{% endblock %}
 {% block main %}
 <section class="page"><div class="wrap legal">
-  <p class="draft">Draft for review by a lawyer before launch. Not yet legal advice or a final policy.</p>
   <h1>Acceptable use policy</h1>
-  <p>{{ S.brand }} changes the face in your live video. These rules protect the people whose faces appear and the people who watch. By using {{ S.brand }} you agree to them.</p>
+  <p>{{ S.brand }} changes the face in your live video. These rules protect the people whose faces appear and the people who watch. By using {{ S.brand }} you agree to them, and you alone are responsible for following them (see the <a href="/terms">terms of service</a>).</p>
+
+  <div class="notice bad" role="note">
+    <p><b>Warning: misusing a face swap is a crime.</b> Under Indian law, using someone's face or identity without consent can lead to prison and fines, including:</p>
+    <ul>
+      <li>identity theft and cheating by personation using a computer (Information Technology Act, 2000, sections 66C and 66D);</li>
+      <li>capturing or publishing images of a person's private areas without consent (IT Act, section 66E);</li>
+      <li>publishing obscene or sexually explicit material (IT Act, sections 67 and 67A);</li>
+      <li>cheating by personation and defamation (Bharatiya Nyaya Sanhita, 2023, sections 319 and 356).</li>
+    </ul>
+    <p>You alone are responsible for any such use. {{ S.brand }} does not take responsibility for it and cooperates with the authorities when the law requires.</p>
+  </div>
 
   <h2>Faces you may use</h2>
   <ul>
@@ -12,6 +22,7 @@
     <li>Another person's face only with their prior, written consent for this use. Keep that consent and show it to us if we ask.</li>
     <li>Public figures, celebrities, politicians and officials only with their written consent, the same as anyone else.</li>
     <li>Never the face of a child.</li>
+    <li>You must be able to show that consent if we, the person or the authorities ask.</li>
   </ul>
 
   <h2>What you must not do</h2>
@@ -29,7 +40,7 @@
   <p>Every picture {{ S.brand }} produces carries a visible "AI face swap" label. When you publish or stream it, tell your audience that the video is altered.</p>
 
   <h2>What we do</h2>
-  <p>We may review reports, pause or close accounts that break these rules without refund of unused hours, remove uploaded photos, and cooperate with law enforcement where the law requires it.</p>
+  <p>We may review reports, pause or close accounts and withdraw studio links that break these rules without refund, remove uploaded photos, keep records, and share information with law enforcement where the law requires it.</p>
 
   <h2>Report misuse</h2>
   <p>If you see {{ S.brand }} used with your face without consent, or used to deceive, {% if S.support_email %}write to <a href="mailto:{{ S.support_email }}">{{ S.support_email }}</a>{% else %}contact us through the address on this site{% endif %}. We act on reports within the time the law requires.</p>

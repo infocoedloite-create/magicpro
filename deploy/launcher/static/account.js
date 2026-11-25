@@ -16,8 +16,10 @@
     for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.appendChild(td); }
     return tr;
   }
+  let accepted = false, termsVersion = "";
   async function refresh() {
     const me = await call("/api/me");
+    accepted = me.terms_ok; termsVersion = me.terms_version;
     $("#balance").textContent = me.balance;
     if (me.cph) $("#balance-sub").textContent = `left: ${me.balance_time} of streaming. Credits are used only while your camera is live.`;
     $("#start").disabled = me.balance_s <= 0 || me.blocked;
@@ -40,7 +42,13 @@
     timer = setTimeout(tryStart, 3000);
   }
   function stopWaiting() { waiting = false; reconnecting = false; exclude = ""; clearTimeout(timer); $("#start-status").hidden = true; $("#cancel").hidden = true; $("#start").disabled = false; }
-  $("#start").addEventListener("click", () => {
+  $("#start").addEventListener("click", async () => {
+    const acc = $("#accept");
+    if (acc && !acc.checked) { show($("#start-error"), "Tick the box to accept the terms first."); return; }
+    if (acc && !accepted) {
+      try { await call("/api/accept-terms", { version: termsVersion }); accepted = true; }
+      catch (e) { show($("#start-error"), e.message); return; }
+    }
     waiting = true; show($("#start-error"), "");
     $("#start").disabled = true; $("#cancel").hidden = false; $("#start-status").hidden = false;
     $("#start-text").textContent = "Starting your studio…";

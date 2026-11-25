@@ -11,7 +11,7 @@
     if (!waiting) return;
     try {
       const r = await fetch(`/api/pass/${encodeURIComponent(pid)}/start`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ exclude }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ exclude, accept: !!$("#accept")?.checked }),
       });
       const b = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(b.detail || r.statusText);
@@ -43,7 +43,8 @@
       return b;
     };
     try {
-      const o = await post(`/api/pass/${encodeURIComponent(pid)}/order`);
+      if (!$("#accept")?.checked) { show(msg, "Tick the box to accept the terms first."); pay.disabled = false; return; }
+      const o = await post(`/api/pass/${encodeURIComponent(pid)}/order`, { accept: true });
       const rzp = new window.Razorpay({
         key: o.key, order_id: o.order_id, amount: o.amount, currency: o.currency, name: o.name, description: o.description,
         theme: { color: "#f2a93b" },

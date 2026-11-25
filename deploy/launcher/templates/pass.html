@@ -32,6 +32,8 @@
         {% elif p.price_inr %}
           <p class="notice good">Paid. Your studio is unlocked in this browser.</p>
         {% endif %}
+        <label class="check terms-check" for="accept"><input id="accept" type="checkbox">
+          <span>I accept the <a href="/terms" target="_blank" rel="noopener">terms of service</a> and the <a href="/acceptable-use" target="_blank" rel="noopener">acceptable use policy</a>, and I take full responsibility for the faces I use and for everything I make and share.</span></label>
         <p class="small muted">No sign-in needed. This link works in this browser only: the first browser that starts it keeps it. Allow camera access when asked.</p>
         <p class="status-line" id="start-status" hidden><span class="pulse"></span><span id="start-text">Starting your studio…</span></p>
         <p class="notice bad" id="start-error" role="alert" hidden></p>

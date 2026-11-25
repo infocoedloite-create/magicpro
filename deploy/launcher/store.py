@@ -259,6 +259,26 @@ class Store:
             _settle(u, now)
         return rows[:limit]
 
+    def accept_terms(self, sub, version):
+        """Record that a user accepted this version of the terms (shown with the time in their profile)."""
+        def fn(v):
+            u = v.get("users", sub)
+            if u is None:
+                raise StoreError("No such user.")
+            u["terms_v"], u["terms_at"] = version, self.clock()
+            v.set("users", sub, u)
+        self.b.run(fn)
+
+    def accept_pass_terms(self, pid, version):
+        def fn(v):
+            x = v.get("passes", pid)
+            if x is None:
+                raise StoreError("This link doesn't exist.")
+            if x.get("terms_v") != version:
+                x["terms_v"], x["terms_at"] = version, self.clock()
+                v.set("passes", pid, x)
+        self.b.run(fn)
+
     def set_user(self, sub, patch):
         """Admin changes: disabled, admin, limits (per-user overrides; None removes one)."""
         def fn(v):

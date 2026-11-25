@@ -63,15 +63,15 @@ def test_duration_link_one_browser_and_grace():
     page = b.get(f"/s/{x['id']}")                                        # a chat app previewing the link...
     assert page.status_code == 200 and "Demo for Ravi" in page.text and "2 hours of studio time" in page.text
     t0 = time.time()
-    c = claims_of(a.post(f"/api/pass/{x['id']}/start"))                 # ...doesn't use it up: browser A starts first
+    c = claims_of(a.post(f"/api/pass/{x['id']}/start", json={"accept": True}))                 # ...doesn't use it up: browser A starts first
     assert c["sub"] == f"pass:{x['id']}" and c["name"] == "Demo for Ravi" and c["email"] == ""
     assert abs(c["exp"] - (t0 + 2 * 3600 + 600)) < 5                     # 2 h from first use + 10 min grace
     assert c["web_url"] == f"{SITE}/s/{x['id']}"
-    r = b.post(f"/api/pass/{x['id']}/start")
+    r = b.post(f"/api/pass/{x['id']}/start", json={"accept": True})
     assert r.status_code == 403 and "another device" in r.json()["detail"]
     assert "already used on another device" in b.get(f"/s/{x['id']}").text
     free_node(pool)
-    claims_of(a.post(f"/api/pass/{x['id']}/start"))                     # the same browser can start again
+    claims_of(a.post(f"/api/pass/{x['id']}/start", json={"accept": True}))                     # the same browser can start again
     # usage on a link charges nobody, and stops at the end + grace
     rep = usage(a, c["sid"], c["sub"], 600).json()
     assert rep["stop"] is False and rep["remaining"] > 2 * 3600
@@ -83,7 +83,7 @@ def test_duration_link_one_browser_and_grace():
     store["end"] = time.time() - 601                                    # grace over
     rep = usage(a, c["sid"], c["sub"], 800).json()
     assert rep == {"ok": True, "remaining": 0, "stop": True, "reason": "time_up"}
-    r = a.post(f"/api/pass/{x['id']}/start")
+    r = a.post(f"/api/pass/{x['id']}/start", json={"accept": True})
     assert r.status_code == 410
     assert db.stats_days([__import__("store").day_key()])[0].get("pass_used_s") == 800
 
@@ -97,13 +97,13 @@ def test_window_link():
     g = mk(app)
     page = g.get(f"/s/{x['id']}").text
     assert "opens at" in page and "plus 5 minutes of grace time" in page
-    r = g.post(f"/api/pass/{x['id']}/start")
+    r = g.post(f"/api/pass/{x['id']}/start", json={"accept": True})
     assert r.status_code == 409 and "opens at" in r.json()["detail"]
     assert db.get_pass(x["id"])["device"] is None                       # trying early doesn't use the link
     db.b.data["passes"][x["id"]]["start"] = now - 60                    # 4 pm has come
-    c = claims_of(g.post(f"/api/pass/{x['id']}/start"))
+    c = claims_of(g.post(f"/api/pass/{x['id']}/start", json={"accept": True}))
     assert abs(c["exp"] - (now + 3 * 3600 + 300)) < 5                    # ends at the window's end + 5 min grace
-    assert mk(app).post(f"/api/pass/{x['id']}/start").status_code == 403   # one-time: another browser can't
+    assert mk(app).post(f"/api/pass/{x['id']}/start", json={"accept": True}).status_code == 403   # one-time: another browser can't
     bad = owner.post("/api/admin/pass", json={"mode": "window", "start": now + 100, "end": now + 50})
     assert bad.status_code == 400
     assert owner.post("/api/admin/pass", json={"mode": "window", "start": now - 7200, "end": now - 3600}).status_code == 400
@@ -114,26 +114,26 @@ def test_link_expiry_withdraw_maintenance_reconnect():
     owner, _ = clients(app)
     x = owner.post("/api/admin/pass", json={"mode": "duration", "hours": 1, "open_within_hours": 1}).json()
     db.b.data["passes"][x["id"]]["open_by"] = time.time() - 1          # never opened in time
-    assert mk(app).post(f"/api/pass/{x['id']}/start").status_code == 410
+    assert mk(app).post(f"/api/pass/{x['id']}/start", json={"accept": True}).status_code == 410
     assert "expired" in mk(app).get(f"/s/{x['id']}").text
     y = owner.post("/api/admin/pass", json={"mode": "duration", "hours": 1}).json()
     g = mk(app)
-    c = claims_of(g.post(f"/api/pass/{y['id']}/start"))
+    c = claims_of(g.post(f"/api/pass/{y['id']}/start", json={"accept": True}))
     usage(g, c["sid"], c["sub"], 30)
     r = owner.post("/api/admin/pass/revoke", json={"id": y["id"]}).json()
     assert r["ended"] == 1
     assert usage(g, c["sid"], c["sub"], 60).json()["reason"] == "ended"
-    assert "withdrawn" in g.get(f"/s/{y['id']}").text and g.post(f"/api/pass/{y['id']}/start").status_code == 403
+    assert "withdrawn" in g.get(f"/s/{y['id']}").text and g.post(f"/api/pass/{y['id']}/start", json={"accept": True}).status_code == 403
     actions = [a["action"] for a in owner.get("/api/admin/audit").json()["audit"]]
     assert actions.count("create_link") == 2 and "revoke_link" in actions
     # a guest whose GPU died comes back to their link, not to the sign-in page
     z = owner.post("/api/admin/pass", json={"mode": "duration", "hours": 1}).json()
     g2 = mk(app)
     free_node(pool)
-    claims_of(g2.post(f"/api/pass/{z['id']}/start"))
+    claims_of(g2.post(f"/api/pass/{z['id']}/start", json={"accept": True}))
     assert g2.get("/?reconnect=1&exclude=7", follow_redirects=False).headers["location"] == f"/s/{z['id']}?reconnect=1&exclude=7"
     owner.post("/api/admin/limits", json={"maintenance": True})
-    r = g2.post(f"/api/pass/{z['id']}/start")
+    r = g2.post(f"/api/pass/{z['id']}/start", json={"accept": True})
     assert r.status_code == 503 and "paused" in r.json()["detail"]
     assert mk(app).get("/s/nope").status_code == 404
 
@@ -145,11 +145,11 @@ def test_link_waits_for_gpu():
     owner.post("/api/admin/gpu/off", json={"id": "7"})
     pool.last_refresh = 0                                                # Vast reports it stopped (the page polls every 3 s)
     g = mk(app)
-    r = g.post(f"/api/pass/{x['id']}/start").json()
+    r = g.post(f"/api/pass/{x['id']}/start", json={"accept": True}).json()
     assert r.get("wait") and ("state", "7", "running") in vast.calls      # a link starts a stopped GPU like Start does
     vast.boot(7)
     node_beat(mk(app), 7, "n1", "https://n7.trycloudflare.com")
-    claims_of(g.post(f"/api/pass/{x['id']}/start"))
+    claims_of(g.post(f"/api/pass/{x['id']}/start", json={"accept": True}))
 
 
 
@@ -177,7 +177,7 @@ def test_demo_links_in_minutes():
         g = mk(app)
         free_node(pool)
         t0 = time.time()
-        c = claims_of(g.post(f"/api/pass/{x['id']}/start"))
+        c = claims_of(g.post(f"/api/pass/{x['id']}/start", json={"accept": True}))
         assert abs(c["exp"] - (t0 + minutes * 60)) < 5
     assert owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 0.5}).status_code == 400
 
@@ -201,9 +201,9 @@ def test_paid_link_pay_then_start():
     a, b = mk(app), mk(app)
     page = a.get(f"/s/{x['id']}").text
     assert "Pay ₹99 and unlock" in page and "checkout.razorpay.com" in page
-    r = a.post(f"/api/pass/{x['id']}/start")
+    r = a.post(f"/api/pass/{x['id']}/start", json={"accept": True})
     assert r.status_code == 402 and "Pay" in r.json()["detail"]                 # no studio before paying
-    o = a.post(f"/api/pass/{x['id']}/order").json()
+    o = a.post(f"/api/pass/{x['id']}/order", json={"accept": True}).json()
     assert o["amount"] == 9900 and o["key"] == "rzp_test_abc"
     assert a.post(f"/api/pass/{x['id']}/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_L1",
                                                        "razorpay_signature": "00"}).status_code == 400
@@ -214,12 +214,12 @@ def test_paid_link_pay_then_start():
     assert "Paid. Your studio is unlocked" in a.get(f"/s/{x['id']}").text
     # paying bound the link to browser A: B can neither pay nor start
     assert "already used on another device" in b.get(f"/s/{x['id']}").text
-    assert b.post(f"/api/pass/{x['id']}/order").status_code in (403, 409)
-    assert b.post(f"/api/pass/{x['id']}/start").status_code == 403
+    assert b.post(f"/api/pass/{x['id']}/order", json={"accept": True}).status_code in (403, 409)
+    assert b.post(f"/api/pass/{x['id']}/start", json={"accept": True}).status_code == 403
     t0 = time.time()
-    c = claims_of(a.post(f"/api/pass/{x['id']}/start"))
+    c = claims_of(a.post(f"/api/pass/{x['id']}/start", json={"accept": True}))
     assert abs(c["exp"] - (t0 + 600 + 600)) < 5                                 # 10 min from first Start + 10 min grace
-    assert a.post(f"/api/pass/{x['id']}/order").status_code == 409              # can't pay twice
+    assert a.post(f"/api/pass/{x['id']}/order", json={"accept": True}).status_code == 409              # can't pay twice
     row = [p for p in owner.get("/api/admin/passes").json()["passes"] if p["id"] == x["id"]][0]
     assert row["paid"] is True
     assert db.stats_days([__import__("store").day_key()])[0]["revenue_test_paise"] == 9900
@@ -232,17 +232,17 @@ def test_paid_link_webhook_only_and_double_payment():
     owner, _ = clients(app)
     x = owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 5, "price_inr": 2}).json()
     a, b = mk(app), mk(app)
-    oa = a.post(f"/api/pass/{x['id']}/order").json()
-    ob = b.post(f"/api/pass/{x['id']}/order").json()                            # two browsers opened the payment window
+    oa = a.post(f"/api/pass/{x['id']}/order", json={"accept": True}).json()
+    ob = b.post(f"/api/pass/{x['id']}/order", json={"accept": True}).json()                            # two browsers opened the payment window
     # A closed the tab after paying: only Razorpay's webhook arrives, and it still unlocks A's browser
     assert _hook(owner, "payment.captured", oa["order_id"], "pay_A", 200).json()["credited"] is True
-    claims_of(a.post(f"/api/pass/{x['id']}/start"))
+    claims_of(a.post(f"/api/pass/{x['id']}/start", json={"accept": True}))
     # B pays too: kept on record as a duplicate to refund, and B gets no access
     assert _hook(owner, "payment.captured", ob["order_id"], "pay_B", 200).json()["credited"] is False
     assert db.get_order(ob["order_id"])["duplicate"] is True
     statuses = {o["order_id"]: o["status"] for o in owner.get("/api/admin/invites").json()["orders"]}
     assert statuses[ob["order_id"]] == "paid twice: refund this one" and statuses[oa["order_id"]] == "paid"
-    assert b.post(f"/api/pass/{x['id']}/start").status_code == 403
+    assert b.post(f"/api/pass/{x['id']}/start", json={"accept": True}).status_code == 403
 
 
 def test_free_link_needs_no_payment():
@@ -252,8 +252,62 @@ def test_free_link_needs_no_payment():
     assert x["price_inr"] == 0
     g = mk(app)
     assert "unlock" not in g.get(f"/s/{x['id']}").text and "checkout.razorpay.com" not in g.get(f"/s/{x['id']}").text
-    assert g.post(f"/api/pass/{x['id']}/order").status_code == 400
-    claims_of(g.post(f"/api/pass/{x['id']}/start"))
+    assert g.post(f"/api/pass/{x['id']}/order", json={"accept": True}).status_code == 400
+    claims_of(g.post(f"/api/pass/{x['id']}/start", json={"accept": True}))
+
+
+def test_terms_must_be_accepted_before_start():
+    import main
+    from test_web import sign_in
+    app, db, pool, _ = build()
+    u = sign_in(mk(app), "t1", "terms@example.com", accept=False)
+    db.credit("t1", 3600, "grant", "g-t1")
+    r = u.post("/api/start")
+    assert r.status_code == 428 and "accept the terms" in r.json()["detail"]
+    assert "I accept the" in u.get("/app").text and u.get("/api/me").json()["terms_ok"] is False
+    assert u.post("/api/accept-terms", json={"version": "1999-01-01"}).status_code == 409   # an old page
+    assert u.post("/api/accept-terms", json={"version": main.TERMS_VERSION}).status_code == 200
+    assert u.get("/api/me").json()["terms_ok"] is True
+    owner, _ = clients(app)
+    prof = owner.get("/api/admin/user/t1").json()
+    assert prof["terms"]["current"] is True and prof["terms"]["version"] == main.TERMS_VERSION and prof["terms"]["at"]
+    claims_of(u.post("/api/start"))
+
+
+def test_link_guests_accept_terms():
+    app, db, pool, _ = build()
+    owner, _ = clients(app)
+    x = owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 10}).json()
+    g = mk(app)
+    assert "I accept the" in g.get(f"/s/{x['id']}").text
+    r = g.post(f"/api/pass/{x['id']}/start", json={})
+    assert r.status_code == 428 and db.get_pass(x["id"]).get("used_at") is None          # nothing used up
+    claims_of(g.post(f"/api/pass/{x['id']}/start", json={"accept": True}))
+    assert db.get_pass(x["id"])["terms_v"] and db.get_pass(x["id"])["terms_at"]
+    free_node(pool)
+    claims_of(g.post(f"/api/pass/{x['id']}/start", json={}))                          # a reconnect doesn't ask again
+    y = owner.post("/api/admin/pass", json={"mode": "duration", "minutes": 10, "price_inr": 50}).json()
+    assert mk(app).post(f"/api/pass/{y['id']}/order", json={}).status_code == 428       # no payment before accepting
+
+
+def test_legal_pages_put_responsibility_on_the_user():
+    import main
+    app, _, _, _ = build()
+    c = mk(app)
+    terms = c.get("/terms").text
+    for phrase in ("You are fully responsible for what you do", "provided \"as is\"", "Limitation of liability",
+                   "You protect us from claims about your use", "indemnify", "laws of India", main.TERMS_VERSION):
+        assert phrase.replace('"', "&#34;") in terms or phrase in terms, phrase
+    aup = c.get("/acceptable-use").text
+    for phrase in ("misusing a face swap is a crime", "66C and 66D", "66E", "67 and 67A", "Bharatiya Nyaya Sanhita"):
+        assert phrase in aup, phrase
+    for path in ("/terms", "/privacy", "/acceptable-use", "/refunds"):
+        assert "Draft" not in c.get(path).text, path
+    # who runs the service appears once it is set
+    app.state.settings.operator_name = "Example Media Pvt Ltd"
+    app.state.settings.grievance_officer = "A. Officer, grievance@example.com"
+    t2 = c.get("/terms").text
+    assert "operated by Example Media Pvt Ltd" in t2 and "Grievance officer: A. Officer" in t2
 
 
 if __name__ == "__main__":

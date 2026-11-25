@@ -20,6 +20,8 @@
           <p class="muted">Opens your studio in this tab. Allow camera access when the browser asks.</p>
           <p class="status-line" id="start-status" hidden><span class="pulse"></span><span id="start-text">Starting your studio…</span></p>
           <p class="notice bad" id="start-error" role="alert" hidden></p>
+          <label class="check terms-check" for="accept"><input id="accept" type="checkbox" {% if terms_ok %}checked{% endif %}>
+            <span>I accept the <a href="/terms" target="_blank" rel="noopener">terms of service</a> and the <a href="/acceptable-use" target="_blank" rel="noopener">acceptable use policy</a>, and I take full responsibility for the faces I use and for everything I make and share with {{ S.brand }}.</span></label>
           <div class="actions"><button class="btn primary big" id="start" type="button" {% if user.balance_s <= 0 %}disabled{% endif %}>Start the studio</button>
             <button class="btn ghost big" id="cancel" type="button" hidden>Cancel</button></div>
           {% if user.balance_s <= 0 %}<p class="small muted" id="need-hours">Buy a package or redeem a code to start.</p>{% endif %}
