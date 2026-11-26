@@ -26,6 +26,9 @@ import numpy as np
 HEADER = struct.Struct("<BBI")
 
 
+WARMUP_S = 6.0      # the frame-rate guard ignores the first seconds of a stream
+
+
 def open_encoder(width, height, fps, bitrate):
     errors = []
     for name in ("h264_nvenc", "libx264"):
@@ -71,6 +74,8 @@ class H264Session:
         self.t0 = time.perf_counter()
         self.n_in = self.n_out = 0           # frames decoded / processed since the last guard check
         self.viewers = []                    # OBS browser sources watching this stream (add_viewer)
+        self.net = None                      # bitrate of the returned video, steered by the page (NetRate)
+        self.enc_rate = 0                    # the bitrate the current encoder was opened with
         # Several frames of this stream are processed at once: the GPU work of one overlaps the
         # CPU work of the next, so the frame rate is no longer capped at 1 / (time per frame).
         # measured, 1 stream 720p + GFPGAN: 1 worker 16 fps, 2 -> 28, 3 -> 38, 4 -> 47 fps
@@ -94,6 +99,13 @@ class H264Session:
             return
         if msg.get("t") == "kf":
             self.force_key = True
+        elif msg.get("t") == "net" and self.net is not None:
+            try:
+                q = float(msg.get("q", 0))
+            except (TypeError, ValueError):
+                return
+            if self.net.report(q):
+                print(f"[net] return video {self.net.rate / 1e6:.1f} Mbit/s (queue {q:.0f} ms)", flush=True)
 
     def close(self):
         self.stop.set()
@@ -120,6 +132,8 @@ class H264Session:
             return
         dt, n_in, n_out = now - last, self.n_in, self.n_out
         self._guard_t, self.n_in, self.n_out = now, 0, 0
+        if now - self.t0 < WARMUP_S:     # models and engines still loading: not a slow GPU
+            return
         s = (self.track.space or self.engine.space).s
         g = self.track.guard
         same = lambda a, b: self.engine.quality(s, a) == self.engine.quality(s, b)  # noqa: E731
@@ -199,9 +213,17 @@ class H264Session:
     def _encode_send(self, fid, bgr):
         h, w = bgr.shape[:2]
         s = (self.track.space or self.engine.space).s
-        if self.encoder is None or (self.encoder.width, self.encoder.height) != (w, h):
-            bitrate = int(s.stream_bitrate_mbps * 1_000_000)
-            self.encoder, self.encoder_name = open_encoder(w, h, s.fps, bitrate)
+        ceiling = int(s.stream_bitrate_mbps * 1_000_000)
+        if self.net is None:
+            from .fpsguard import NetRate
+            self.net = NetRate(ceiling)
+        elif ceiling != self.net.ceiling:
+            self.net.set_ceiling(ceiling)
+        if (self.encoder is None or (self.encoder.width, self.encoder.height) != (w, h)
+                or self.enc_rate != self.net.rate):
+            # a new rate needs a new encoder (and a keyframe); NetRate changes it at most every 1.5 s
+            self.encoder, self.encoder_name = open_encoder(w, h, s.fps, self.net.rate)
+            self.enc_rate = self.net.rate
             self.engine.stats["encoder"] = self.encoder_name
             self.force_key = True
         frame = av.VideoFrame.from_ndarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420), format="yuv420p")

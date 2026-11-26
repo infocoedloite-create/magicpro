@@ -3,7 +3,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
-from app.fpsguard import FpsGuard, quality_at  # noqa: E402
+from app.fpsguard import FpsGuard, NetRate, quality_at  # noqa: E402
 
 # quality levels for the heaviest choice (Studio = full precision, boost 4, with enhancer)
 STUDIO = ("inswapper_128", 4, True)
@@ -70,4 +70,32 @@ g3 = FpsGuard(clock=c3)
 live = ("inswapper_128_fp16", 2, False)
 run(g3, lambda lv: 10 if lv < 4 else 60, 4, c3, choice=live)
 assert g3.level == 4, g3.level
+
+# ---- NetRate: the returned video's bitrate follows the delay the page measures ----
+t = [0.0]
+nr = NetRate(12_000_000, clock=lambda: t[0])
+assert nr.rate == 6_000_000                       # never starts above 6 Mbit/s
+# a link that queues: cut at once, then at most every 1.5 s, never under 1 Mbit/s
+rates = []
+for i in range(30):
+    t[0] += 1.0
+    nr.report(2000)
+    rates.append(nr.rate)
+assert rates[0] == 4_200_000, rates[0]
+assert rates[1] == 4_200_000 and rates[2] < 4_200_000      # 1 s later: no second cut yet; 2 s: cut
+assert nr.rate == NetRate.FLOOR
+# in-between delay: hold
+r = nr.rate
+for _ in range(5):
+    t[0] += 1.0
+    assert not nr.report(100)
+assert nr.rate == r
+# a clear link: 15 % more every 3 clear reports, up to the ceiling and no further
+for _ in range(200):
+    t[0] += 1.0
+    nr.report(10)
+assert nr.rate == 12_000_000
+# the user lowers the setting: the rate follows at once
+nr.set_ceiling(4_000_000)
+assert nr.rate == 4_000_000 and nr.ceiling == 4_000_000
 print("fps guard: all ok")

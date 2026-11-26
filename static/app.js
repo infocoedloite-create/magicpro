@@ -79,7 +79,24 @@ function applySettings(s) {
 //  * frames in flight = base round trip x fps + 1, where the base is the LOWEST recent round trip
 //    (queueing inflates the average, and steering by it would feed the queue it measures)
 //  * nothing is sent while the socket still holds an unsent frame, so the upload paces itself
-const bs = { running: false, stream: null, ws: null, sendId: 0, recvId: 0, sent: new Map(), rtt: 0, rtts: [], busy: false, cap: null, capCtx: null, outCtx: null, timer: null };
+const bs = { running: false, stream: null, ws: null, sendId: 0, recvId: 0, sent: new Map(), rtt: 0, rtts: [], rttLog: [], busy: false, cap: null, capCtx: null, outCtx: null, timer: null };
+
+/* Network delay: how far the round trip (frame sent -> processed frame back) has grown above the
+   quietest one of the last 10 s. A tunnel or proxy queues whatever it is given, so neither side's
+   socket shows a slow link; this does. */
+function noteRtt(ms) {
+  const now = performance.now();
+  bs.rttLog.push([now, ms]);
+  while (bs.rttLog.length && now - bs.rttLog[0][0] > 10_000) bs.rttLog.shift();
+}
+function netDelay() {
+  const log = bs.rttLog;
+  if (log.length < 5) return { base: 0, queue: 0 };
+  let base = Infinity;
+  for (const [, v] of log) base = Math.min(base, v);
+  const recent = log.slice(-8).map(([, v]) => v).sort((a, b) => a - b);
+  return { base, queue: Math.max(0, recent[recent.length >> 1] - base) };
+}
 // (measured: a cap from the single LOWEST round trip dropped 1 frame in 10 whenever the internet
 // jittered; the low quartile plus 2 spare slots keeps 30 fps without letting a queue grow)
 function baseRtt() {
@@ -259,15 +276,16 @@ async function startH264() {
   const bitrate = Math.round(state.settings.stream_bitrate_mbps * 1e6);
   const cfg = await pickEncoderConfig(width, height, fps, bitrate);
   if (!cfg) throw new Error("No H.264 encoder in this browser");
+  const startRate = Math.min(bitrate, 6_000_000);     // start moderate, climb while the link is clear
 
   const out = $("#out");
   const outCtx = out.getContext("2d");
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/h264`);
   ws.binaryType = "arraybuffer";
   bs.ws = ws;
-  bs.sendId = bs.recvId = 0; bs.sent.clear(); bs.mode = "H.264";
+  bs.sendId = bs.recvId = 0; bs.sent.clear(); bs.rttLog = []; bs.mode = "H.264";
   bs.diag = newDiag();
-  bs.bitrate = bitrate;
+  bs.bitrate = startRate;
   let needKey = true, decReady = false;
 
   const encoder = new VideoEncoder({
@@ -283,7 +301,7 @@ async function startH264() {
     },
     error: (e) => showError("Video encoder: " + e.message),
   });
-  encoder.configure(cfg);
+  encoder.configure({ ...cfg, bitrate: startRate });
 
   const makeDecoder = () => {
     const d = new VideoDecoder({
@@ -316,7 +334,7 @@ async function startH264() {
     const dv = new DataView(e.data);
     const key = dv.getUint8(1) === 1, id = dv.getUint32(2, true);
     const t = bs.sent.get(id);
-    if (t) { bs.rtt = performance.now() - t; bs.rtts.push(bs.rtt); if (bs.rtts.length > 90) bs.rtts.shift(); }
+    if (t) { bs.rtt = performance.now() - t; bs.rtts.push(bs.rtt); if (bs.rtts.length > 90) bs.rtts.shift(); noteRtt(bs.rtt); }
     for (const k of bs.sent.keys()) if (k <= id) bs.sent.delete(k);
     bs.recvId = Math.max(bs.recvId, id);
     bs.diag.rx++;
@@ -343,10 +361,13 @@ async function startH264() {
   let clean = 0, lastChange = 0;
   bs.abr = setInterval(() => {
     const d = bs.diag, now = performance.now();
-    const congested = d.dropSock > d.abrDrops || d.peakBuf > budget() * 0.5;
+    const net = netDelay();
+    if (ws.readyState === 1) ws.send(JSON.stringify({ t: "net", q: Math.round(net.queue), base: Math.round(net.base) }));
+    d.queue = Math.round(net.queue);
+    const congested = d.dropSock > d.abrDrops || d.peakBuf > budget() * 0.5 || net.queue > 150;
     d.abrDrops = d.dropSock;
     d.peakBuf = 0;
-    clean = congested ? 0 : clean + 1;
+    clean = congested ? 0 : (net.queue < 60 ? clean + 1 : 0);
     let next = bs.bitrate;
     if (congested && now - lastChange > 1500) next = Math.max(800_000, Math.round(bs.bitrate * 0.7));
     else if (clean >= 3 && bs.bitrate < bitrate) next = Math.min(bitrate, Math.round(bs.bitrate * 1.15));
@@ -366,6 +387,14 @@ async function startH264() {
       // Drop before encoding (never after): keeps the H.264 stream valid while the link catches up.
       if (encoder.encodeQueueSize > 1) { bs.diag.dropEnc++; frame.close(); continue; }
       if (ws.bufferedAmount > budget() || ws.readyState !== 1) { bs.diag.dropSock++; frame.close(); continue; }
+      // Window: while the oldest frame still on its way is too old, the link is queueing; sending
+      // more would only make the delay grow. Skip this camera frame (the bitrate is cut meanwhile).
+      const oldest = bs.sent.size ? bs.sent.values().next().value : 0;
+      if (oldest) {
+        const age = performance.now() - oldest;
+        if (age > 3000) { bs.sent.clear(); needKey = true; }             // lost frames: start afresh
+        else if (age > Math.max(450, netDelay().base + 300)) { bs.diag.dropWin++; frame.close(); continue; }
+      }
       const id = ++bs.sendId;
       bs.sent.set(id, performance.now());
       let vf;
@@ -387,14 +416,14 @@ async function startH264() {
 
 /* ---- stream diagnostics: where frames go (sent to the server with the page heartbeat) ---- */
 function newDiag() {
-  return { t: performance.now(), cam: 0, sent: 0, dropEnc: 0, dropSock: 0, rx: 0, shown: 0, decErr: 0, peakBuf: 0, abrDrops: 0 };
+  return { t: performance.now(), cam: 0, sent: 0, dropEnc: 0, dropSock: 0, dropWin: 0, rx: 0, shown: 0, decErr: 0, peakBuf: 0, abrDrops: 0, queue: 0 };
 }
 function takeDiag() {
   const d = bs.diag;
   if (!d || !bs.running) return null;
   const sec = Math.max(0.5, (performance.now() - d.t) / 1000), r = (n) => Math.round((n / sec) * 10) / 10;
   const out = { mode: bs.mode, cam_fps: r(d.cam), sent_fps: r(d.sent), shown_fps: r(d.shown), rx_fps: r(d.rx),
-    drop_enc: d.dropEnc, drop_sock: d.dropSock, dec_err: d.decErr, rtt_ms: Math.round(bs.rtt), kbps: Math.round((bs.bitrate || 0) / 1000),
+    drop_enc: d.dropEnc, drop_sock: d.dropSock, drop_win: d.dropWin, queue_ms: d.queue, dec_err: d.decErr, rtt_ms: Math.round(bs.rtt), kbps: Math.round((bs.bitrate || 0) / 1000),
     size: bs.shape ? bs.shape.join("x") : "", hidden: document.hidden, touch };
   bs.diag = Object.assign(newDiag(), { abrDrops: 0 });
   return out;

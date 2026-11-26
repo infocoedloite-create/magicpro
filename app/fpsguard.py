@@ -77,3 +77,44 @@ class FpsGuard:
                 return True
             self.good = 0
         return False
+
+
+class NetRate:
+    """Bitrate of the video the server sends back, steered by the delay the viewer's page measures.
+
+    A Cloudflare tunnel (or any proxy) accepts every frame at once and queues it, so the server
+    can't see a slow link from its own socket: the page reports how much its round trip has grown
+    above the quietest recent one ("queue", ms). Grows past QUEUE_HIGH: 30 % less at once (at most
+    every 1.5 s); below QUEUE_LOW for 3 reports: 15 % more, up to the user's setting. The frame rate
+    stays; the picture gets a little softer while the link is busy."""
+    QUEUE_HIGH, QUEUE_LOW = 150, 60          # ms
+    START_MAX, FLOOR = 6_000_000, 1_000_000  # bit/s: never start above 6 Mbit/s, never go under 1
+
+    def __init__(self, ceiling, clock=time.monotonic):
+        self.clock = clock
+        self.ceiling = max(self.FLOOR, int(ceiling))
+        self.rate = min(self.ceiling, self.START_MAX)
+        self.good = 0
+        self.changed_at = -1e9
+
+    def set_ceiling(self, ceiling):
+        self.ceiling = max(self.FLOOR, int(ceiling))
+        self.rate = min(self.rate, self.ceiling)
+
+    def report(self, queue_ms):
+        """One report from the page (about once a second). -> True when the rate changed."""
+        now = self.clock()
+        if queue_ms > self.QUEUE_HIGH:
+            self.good = 0
+            if now - self.changed_at >= 1.5 and self.rate > self.FLOOR:
+                self.rate, self.changed_at = max(self.FLOOR, int(self.rate * 0.7)), now
+                return True
+            return False
+        if queue_ms < self.QUEUE_LOW:
+            self.good += 1
+            if self.good >= 3 and self.rate < self.ceiling:
+                self.rate, self.changed_at, self.good = min(self.ceiling, int(self.rate * 1.15)), now, 0
+                return True
+            return False
+        self.good = 0
+        return False
