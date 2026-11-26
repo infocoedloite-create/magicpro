@@ -12,6 +12,39 @@ FEATHER_OUTSIDE = True     # soft mask edge outside the jawline (see outline_mas
 # Mouth (verified by drawing the numbered points): outer lip line and inner lip line (the opening).
 LIPS_OUTER = [52, 64, 63, 71, 67, 68, 61, 58, 59, 53, 56, 55]
 LIPS_INNER = [65, 66, 62, 70, 69, 57, 60, 54]
+# Eyes (verified by drawing the numbered points): corners, upper lid, lower lid, per side.
+EYES = (
+    {"corners": (35, 39), "upper": (41, 40, 42), "lower": (36, 33, 37)},
+    {"corners": (89, 93), "upper": (95, 94, 96), "lower": (90, 87, 91)},
+)
+
+
+def eye_openness(pts106):
+    """-> (left, right): lid gap / eye width. About 0.25-0.4 open, under 0.1 closed."""
+    out = []
+    for e in EYES:
+        a, b = pts106[e["corners"][0]], pts106[e["corners"][1]]
+        width = max(float(np.linalg.norm(a - b)), 1.0)
+        gap = np.mean([np.linalg.norm(pts106[u] - pts106[d]) for u, d in zip(e["upper"], e["lower"])])
+        out.append(float(gap) / width)
+    return tuple(out)
+
+
+def eye_region(pts106, side):
+    """An oval over the eye and both lids, sized from the eye corners (still right when the eye is
+    a closed slit). -> (polygon in frame coordinates, feather sigma in frame pixels)."""
+    e = EYES[side]
+    a, b = pts106[e["corners"][0]], pts106[e["corners"][1]]
+    width = max(float(np.linalg.norm(a - b)), 1.0)
+    d = (b - a) / width
+    up = np.array([d[1], -d[0]], np.float32)
+    if up[1] > 0:                                   # "up" points towards the brows
+        up = -up
+    c = (a + b) / 2 + up * width * 0.08            # a little up: the upper lid moves most
+    angle = float(np.degrees(np.arctan2(d[1], d[0])))
+    poly = cv2.ellipse2Poly((int(round(c[0] * 8)), int(round(c[1] * 8))),
+                            (int(width * 0.68 * 8), int(width * 0.42 * 8)), int(round(angle)), 0, 360, 15)
+    return (poly.astype(np.float32) / 8.0), width * 0.14
 
 
 def mouth_polygon(pts106, mode, scale=1.0):

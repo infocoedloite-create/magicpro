@@ -29,6 +29,19 @@ from .blending import color_match, paste_back
 from .onnx_utils import create_session, input_dtype
 
 
+def keep_factor(keeps, M, size):
+    """Mask multiplier that shows the real frame in kept regions. keeps: (polygon, sigma) or a list
+    of (polygon, sigma[, strength]); strength 0..1 blends partly (a half-closed eye)."""
+    if isinstance(keeps, tuple):
+        keeps = [keeps]
+    f = np.ones((size, size), np.float32)
+    for k in keeps:
+        strength = k[2] if len(k) > 2 else 1.0
+        if strength > 0.01:
+            f *= 1.0 - strength * polygon_mask(k[0], M, size, k[1])
+    return f
+
+
 def load_emap(path: Path):
     side = path.with_name(path.stem + ".emap.npy")
     if side.exists():
@@ -163,8 +176,8 @@ class FaceSwapper:
         M = estimate_affine(kps, tmpl)
         if outline is not None:
             mask = outline_mask(outline, M, size, outline_blur)
-            if keep_poly is not None:           # real mouth from landmarks, soft-edged
-                mask = mask * (1.0 - polygon_mask(keep_poly[0], M, size, keep_poly[1]))
+            if keep_poly is not None:           # real mouth / eyelids from landmarks, soft-edged
+                mask = mask * keep_factor(keep_poly, M, size)
             elif keep is not None:
                 mask = mask * keep
         crop = warp_face(frame, M, size)
