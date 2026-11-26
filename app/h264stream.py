@@ -39,7 +39,9 @@ def open_encoder(width, height, fps, bitrate):
             c.time_base = Fraction(1, 1000)
             c.framerate = Fraction(fps, 1)
             c.bit_rate = bitrate
-            c.gop_size = fps * 2
+            # keyframes only when needed (start, decoder error, a new OBS viewer, new bitrate): the
+            # link is TCP and loses nothing, and a periodic keyframe is a burst that adds delay
+            c.gop_size = fps * 60
             c.max_b_frames = 0
             if name == "h264_nvenc":
                 c.options = {"preset": "p2", "tune": "ull", "zerolatency": "1", "rc": "cbr",

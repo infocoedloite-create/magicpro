@@ -406,7 +406,7 @@ async function startH264() {
         vf = new VideoFrame(frame, { timestamp: id });
         frame.close();
       }
-      encoder.encode(vf, { keyFrame: needKey || id % (fps * 2) === 0 });
+      encoder.encode(vf, { keyFrame: needKey || id % (fps * 60) === 0 });   // keyframes only when needed
       needKey = false;
       vf.close();
       bs.diag.sent++;
