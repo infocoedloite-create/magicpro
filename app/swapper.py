@@ -157,7 +157,7 @@ class FaceSwapper:
         return self.size * boost
 
     def swap_into(self, frame, kps, latent, mask, color_strength=0.0, boost=1, outline=None,
-                  outline_blur=0.3, keep=None, zoom=1.0, keep_poly=None, edge_detail=0.0, passes=1, sharpness=0.0):
+                  outline_blur=0.3, keep=None, zoom=1.0, keep_poly=None, edge_detail=0.0, passes=1, sharpness=0.0, visible=None):
         """boost > 1 = pixel boost: align the face at size*boost, split it into boost x boost
         interleaved sub-images of the model's native size, swap each and re-interleave. Gives a
         real 256/512 swap from a 128 model (mask must be output_size(boost) square).
@@ -180,6 +180,9 @@ class FaceSwapper:
                 mask = mask * keep_factor(keep_poly, M, size)
             elif keep is not None:
                 mask = mask * keep
+        if visible is not None:                 # hands, phones in front of the face stay real
+            from .occluder import visible_in
+            mask = mask * visible_in(visible, M, size, outline)
         crop = warp_face(frame, M, size)
         out = self._swap_crop(crop, latent, boost)
         for _ in range(max(1, passes) - 1):

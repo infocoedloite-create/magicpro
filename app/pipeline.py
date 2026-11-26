@@ -22,6 +22,7 @@ from .blending import draw_label, mouth_mask, swap_mask
 from .landmarks import Landmarks106, eye_openness, eye_region, face_outline, mouth_polygon
 from .enhancer import FaceEnhancer
 from .fpsguard import FpsGuard, quality_at
+from .occluder import FaceOccluder
 from .face import FaceDetector, FaceRecognizer, KpsSmoother
 from .library import FaceLibrary
 from .onnx_utils import runtime_info
@@ -71,6 +72,7 @@ class Settings:
     swap_zoom: float = 0.9             # < 1 repaints more chin/jaw around the face (less detail)
     edge_detail: float = 0.4           # real skin texture in the mask edge (no blurry halo); higher
                                        # shows more of the real beard outside the jaw
+    occlusion: bool = True             # hands, phones and objects in front of the face stay real
     keep_ears: bool = True             # the swap mask stops short of the ears (real ears stay)
     eyes_keep: float = 1.0             # real eyelids show through when the eyes close (0 = off)
     mouth_keep: str = "inner"          # off | inner (real teeth + tongue) | lips (real lips too)
@@ -457,6 +459,15 @@ class Engine:
             return self._lm or None
 
     @property
+    def occluder(self):
+        """Visible-face model (app/occluder.py); None if models/occluder/faceocc.onnx is missing."""
+        with self._lock:
+            if getattr(self, "_occ", None) is None:
+                path = config.MODELS / "occluder" / "faceocc.onnx"
+                self._occ = FaceOccluder(path) if path.exists() else False
+            return self._occ or None
+
+    @property
     def recognizer(self):
         with self._lock:
             if self._rec is None:
@@ -674,14 +685,18 @@ class Engine:
                     mouths.append(keeps or None)
                 track.outlines = all_pts
 
+        # what covers each face right now (hands, phone), measured on the real frame before swapping
+        occ = self.occluder if s.occlusion else None
+        visibles = [occ.visible(frame, f.kps) for f in faces] if occ is not None else [None] * len(faces)
+
         latent = swapper.latent(emb)
         size = swapper.output_size(boost)
         mask = swap_mask(size, round(s.mask_blur, 2), s.mask_top, s.mask_right, s.mask_bottom,
                          s.mask_left, round(s.mouth_size, 2) if s.mouth_mask else 0.0)
         keep = (1.0 - mouth_mask(size, round(s.mouth_size, 2))) if s.mouth_mask else None
         color = max(s.color_match, preset_color)
-        for f, o, mp in zip(faces, outlines, mouths):
-            swapper.swap_into(frame, f.kps, latent, mask, color, boost, outline=o,
+        for f, o, mp, vis in zip(faces, outlines, mouths, visibles):
+            swapper.swap_into(frame, f.kps, latent, mask, color, boost, outline=o, visible=vis,
                               outline_blur=s.mask_blur, keep=keep, zoom=s.swap_zoom,
                               keep_poly=mp, edge_detail=s.edge_detail, passes=max(1, min(3, s.swap_passes)),
                               sharpness=0.0 if use_enh else max(0.0, min(1.5, s.sharpness)))
@@ -689,10 +704,10 @@ class Engine:
 
         enhancer = self._get(self._enhancers, config.ENHANCERS, FaceEnhancer, s.enhancer) if use_enh else None
         if enhancer is not None and faces:
-            for f, o, mp in zip(faces, outlines, mouths):
+            for f, o, mp, vis in zip(faces, outlines, mouths, visibles):
                 eyes = [k for k in (mp or []) if len(k) > 2]      # only the eyelids: the mouth may be enhanced
                 enhancer.enhance_into(frame, f.kps, s.enhancer_blend, s.mask_blur, s.enhancer_fidelity, outline=o,
-                                      texture=max(0.0, min(1.0, s.skin_texture)), keeps=eyes or None)
+                                      texture=max(0.0, min(1.0, s.skin_texture)), keeps=eyes or None, visible=vis)
         t3 = time.perf_counter()
 
         if s.disclosure_label:
