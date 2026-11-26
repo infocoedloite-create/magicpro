@@ -71,6 +71,7 @@ class Settings:
     swap_zoom: float = 0.9             # < 1 repaints more chin/jaw around the face (less detail)
     edge_detail: float = 0.4           # real skin texture in the mask edge (no blurry halo); higher
                                        # shows more of the real beard outside the jaw
+    keep_ears: bool = True             # the swap mask stops short of the ears (real ears stay)
     eyes_keep: float = 1.0             # real eyelids show through when the eyes close (0 = off)
     mouth_keep: str = "inner"          # off | inner (real teeth + tongue) | lips (real lips too)
     # detection / tracking (side views: lower threshold, a few hold frames)
@@ -666,7 +667,7 @@ class Engine:
                         sm[52:72] = pts[52:72]              # lips never smoothed: lip sync stays exact
                         pts = sm.astype(np.float32)
                     all_pts.append(pts)
-                    outlines.append(face_outline(pts, expand=s.face_mask_expand, chin=s.chin_extend))
+                    outlines.append(face_outline(pts, expand=s.face_mask_expand, chin=s.chin_extend, ears=s.keep_ears))
                     keeps = [mouth_polygon(pts, mouth_mode, s.mouth_size)] if mouth_mode != "off" else []
                     if s.eyes_keep > 0:
                         keeps += closed_eyes(track, i, pts, s.eyes_keep)

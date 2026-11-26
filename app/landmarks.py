@@ -90,19 +90,34 @@ class Landmarks106:
         return pts @ IM[:, :2].T + IM[:, 2]
 
 
-def face_outline(pts106, expand=0.06, forehead=0.35, chin=0.0):
+EAR_INSET = 0.03          # near the ears the mask edge sits this far inside the face contour
+
+
+def face_outline(pts106, expand=0.06, forehead=0.35, chin=0.0, ears=True):
     """Polygon around the face in frame coordinates: the jaw contour pushed outwards by `expand`
     (fraction of face height) so the jaw edge, chin and sideburns are inside, closed over the
     forehead by lifting the upper contour by `forehead` of the face height. `chin` > 0 adds the
     area below the jaw (under the chin, neck beard): the lower jaw contour copied downwards by
     that fraction of the face height, along the face's own vertical axis (works when the head
-    tilts or turns)."""
+    tilts or turns). ears=True keeps the real ears: the push outwards fades to nothing towards the
+    two ends of the contour (beside the ears) and the edge there sits a little inside the face."""
     jaw = pts106[CONTOUR]
     top = pts106.min(axis=0)[1]
     bottom = pts106.max(axis=0)[1]
     height = max(bottom - top, 1.0)
     center = pts106.mean(axis=0)
-    out = center + (jaw - center) * (1 + expand)
+    if ears:
+        # 0 at the ear ends of the contour, 1 at the chin, along the face's own down axis
+        down = jaw[len(CONTOUR) // 2] - center
+        down = down / max(np.linalg.norm(down), 1.0)
+        depth = (jaw - center) @ down
+        w = np.clip((depth - depth.min()) / max(float(depth.max() - depth.min()), 1.0), 0.0, 1.0)
+        w = np.clip((w - 0.15) / 0.45, 0.0, 1.0)
+        w = w * w * (3 - 2 * w)                                  # smoothstep
+        e = expand * w - EAR_INSET * (1.0 - w)
+        out = center + (jaw - center) * (1 + e[:, None])
+    else:
+        out = center + (jaw - center) * (1 + expand)
     # forehead: copy of the contour's upper part, raised
     upper = out[out[:, 1] < center[1]]
     raised = upper - np.array([0, forehead * height], np.float32)
@@ -124,11 +139,20 @@ def outline_mask(outline, M, size, blur=0.3):
         # Put the soft edge OUTSIDE the jaw: grow the sides and chin by 2 sigma before blurring,
         # so the mask is still ~1 at the real jawline and fades over neck/background. With the
         # feather centred on the jaw, the real beard showed through as a second jawline.
+        # Only along the jaw and chin: beside the ears (level with the face centre) and on the
+        # forehead (hair) the edge stays put, so real ears and hair are never painted over.
         c = poly.mean(axis=0)
         d = poly - c
         r = np.linalg.norm(d, axis=1, keepdims=True).clip(1e-3)
-        lower = d[:, 1:2] > -0.15 * r                 # sides and chin; the forehead stays put (hair)
-        poly = (poly + np.where(lower, d / r * (2.0 * k), 0.0)).astype(np.float32)
+        dy, dx = d[:, 1:2] / r, np.abs(d[:, 0:1]) / r
+        # the ears are where the face is widest: a band around that height pulls the edge inwards
+        # by 1.5 feather widths, so the soft edge fades on the cheek, not over the ear
+        wide = np.abs(d[:, 0]) >= np.abs(d[:, 0]).max() * 0.9
+        y_ear = float(poly[wide, 1].mean())
+        height = max(float(np.ptp(poly[:, 1])), 1.0)
+        ear = np.clip(1.0 - np.abs(poly[:, 1:2] - y_ear) / (0.2 * height), 0.0, 1.0) * dx
+        g = np.clip((dy - 0.1) / 0.45, 0.0, 1.0) * (1.0 - ear)        # jaw and chin: grow outwards
+        poly = (poly + d / r * (2.0 * k * g - 1.5 * k * ear)).astype(np.float32)
     if k > 2:
         # a wide feather is a smooth ramp: draw and blur at quarter size, then scale up (same
         # result, a fraction of the cost of a ~100 px kernel at 512)
