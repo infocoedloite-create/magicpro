@@ -99,7 +99,6 @@ class Settings:
     skin_texture: float = 0.7          # natural pores and micro-contrast after the enhancer (0 = off)
     sharpness: float = 0.5             # crisp swapped face without the enhancer (unsharp mask, 0 = off)
     # preview / disclosure
-    live_profile: int = 0              # low-delay defaults applied once to older saved settings (Space)
     preview_width: int = 960
     preview_quality: int = 80
     disclosure_label: bool = True
@@ -237,14 +236,9 @@ def detect_tracked(detector, frame, s, track, now):
     return faces if s.many_faces else faces[:1]
 
 
-# Low-delay live defaults (2026-11-26): 720p, Face clarity off (the sharpening pass keeps the face
-# crisp). Saved settings from before get them once; people can switch either back on afterwards.
-LIVE_PROFILE = 1
-
 # Settings a brand-new user starts with (measured best likeness and edges, 30+ fps at 720p)
 NEW_USER_SETTINGS = dict(
-    input_source="browser", resolution="720p", fps=30, swapper="inswapper_128_fp16", enhancer="",
-    live_profile=LIVE_PROFILE,
+    input_source="browser", resolution="720p", fps=30, swapper="inswapper_128_fp16", enhancer="gfpgan_1.4",
     enhancer_blend=0.5, mask_mode="face", face_mask_expand=0.08, chin_extend=0.04, swap_zoom=0.9,
     swap_passes=1, mask_blur=0.3, edge_detail=0.4, mouth_keep="inner", smoothing=0.5, det_thresh=0.5,
     track_thresh=0.3, hold_ms=600, disclosure_label=True, stream_bitrate_mbps=4.0, skin_texture=0.7)
@@ -264,11 +258,6 @@ class Space:
         if defaults and not self.settings_file.exists():
             self.apply(defaults)
         self.load()
-        if self.s.live_profile < LIVE_PROFILE:
-            # once: older saved settings move to the low-delay live defaults
-            self.s.resolution, self.s.enhancer, self.s.live_profile = "720p", "", LIVE_PROFILE
-            if self.settings_file.exists():
-                self.save()
         self.library = FaceLibrary(Path(library_dir), tools)
         self.pick_default_models()
 
