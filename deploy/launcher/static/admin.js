@@ -249,9 +249,12 @@
       td(k.state + (k.moves ? ` · moved ${k.moves}×` : "")), td(k.expires ? `${when(k.expires)} (${k.days_left} d)` : `${k.days} d from activation`),
       td(when(k.last_seen)),
       td(el("div", { className: "form-row" },
+        (!k.activated && k.state !== "revoked") ? act(k, "start", "Start now", `Start ${k.key}'s subscription today (${k.days} days from now)? It then counts down even before it's installed on a PC.`) : null,
         act(k, "extend", "Add days"),
         k.pc ? act(k, "move", "Move to new PC", `Free ${k.key} from ${k.pc}? The same e-mail address can then activate it on another PC.`) : null,
-        k.state === "revoked" ? act(k, "unrevoke", "Restore") : act(k, "revoke", "Cancel key", `Cancel ${k.key}? The PC using it locks within 30 minutes (at most ${offline_hours} h offline).`, "danger"),
+        k.state === "revoked"
+          ? act(k, "unrevoke", "Activate")
+          : act(k, "revoke", "Deactivate", `Deactivate ${k.key}? The PC using it locks within 30 minutes (at most ${offline_hours} h offline). You can activate it again later.`, "danger"),
         k.email ? act(k, "release", "Free from account", `Free ${k.key} from ${k.email} and its PC, so it can be given to someone else?`) : null)))));
     if (!keys.length) $("#dk-rows").replaceChildren(el("tr", {}, el("td", { colSpan: 8, className: "muted", textContent: "No keys yet." })));
     const rel = await call("/api/admin/desktop/release");
@@ -261,12 +264,12 @@
   $("#dk-search").addEventListener("submit", (e) => { e.preventDefault(); loadDesktop().catch((err) => msg(err.message, "bad")); });
 
   // ---- desktop subscription plans (sold on /desktop/subscribe and the activation page) ----
-  const planRow = (p = { name: "", days: 30, price_inr: 999, popular: false, on_sale: false }) => {
+  const planRow = (p = { name: "", days: 30, price_usd: 300, popular: false, on_sale: false }) => {
     const input = (name, type, value, attrs = {}) => Object.assign(el("input", { name, type }), type === "checkbox" ? { checked: !!value } : { value }, attrs);
     const tr = el("tr", {},
       td(input("name", "text", p.name, { maxLength: 40, required: true })),
       td(input("days", "number", p.days, { min: 1, max: 3660, step: 1 })),
-      td(input("price_inr", "number", p.price_inr, { min: 1, step: 1 })),
+      td(input("price_usd", "number", p.price_usd, { min: 1, step: 1 })),
       td(input("popular", "checkbox", p.popular)),
       td(input("on_sale", "checkbox", p.on_sale)),
       td(btn("Remove", "ghost", async () => tr.remove())));
@@ -283,7 +286,7 @@
     const plans = [...$("#dp-rows").children].map((tr) => {
       const v = (n) => tr.querySelector(`[name="${n}"]`);
       return { id: tr.dataset.id || undefined, name: v("name").value, days: Number(v("days").value),
-               price_inr: Number(v("price_inr").value), popular: v("popular").checked, on_sale: v("on_sale").checked };
+               price_usd: Number(v("price_usd").value), popular: v("popular").checked, on_sale: v("on_sale").checked };
     });
     try {
       const r = await call("/api/admin/desktop/plans", { plans });
@@ -322,6 +325,24 @@
     const { audit } = await call("/api/admin/audit");
     $("#audit-rows").replaceChildren(...audit.map((a) => el("tr", {}, td(when(a.t)), td(a.admin), td(a.action), td(a.target), td(a.detail))));
   }
+
+  // ---- page-wise sections: the nav switches one box in at a time ----
+  function setupTabs() {
+    const nav = $(".admin-nav");
+    if (!nav) return;
+    const links = [...nav.querySelectorAll('a[href^="#"]')];
+    const ids = links.map((a) => a.getAttribute("href").slice(1));
+    const sections = ids.map((id) => document.getElementById(id)).filter(Boolean);
+    const show = (id) => {
+      if (!ids.includes(id)) id = ids[0];
+      sections.forEach((s) => { s.hidden = s.id !== id; });
+      links.forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#" + id));
+      try { history.replaceState(null, "", "#" + id); } catch { /* ignore */ }
+    };
+    links.forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); show(a.getAttribute("href").slice(1)); }));
+    show(location.hash.slice(1) || ids[0]);
+  }
+  setupTabs();
 
   const all = [loadOverview, loadUsers, loadPackages, loadLimits, loadInvites, loadPool, loadDesktop, loadPlans, loadAudit];
   Promise.all(all.map((f) => f().catch((e) => msg(e.message, "bad"))));

@@ -37,6 +37,23 @@
     go.hidden = deny.hidden = true;
   });
 
+  // ---- free trial (new users): make the key, then activate this PC if the app sent us ----
+  const trialBtn = $("#b-trial");
+  if (trialBtn) trialBtn.addEventListener("click", async () => {
+    trialBtn.disabled = true;
+    show($("#trial-msg"), "");
+    try {
+      const r = await post("/api/desktop/trial", {});
+      if (mode === "activate" && link) {
+        show($("#trial-msg"), `Free trial ready (${r.key}). Activating this PC…`, "good");
+        await approve(r.key);
+      } else {
+        show($("#trial-msg"), `Your free trial is ready: ${r.key}. Open Magic Pro on your PC and press Sign in with Google.`, "good");
+      }
+      $("#trial").querySelector("#b-trial").hidden = true;
+    } catch (e) { show($("#trial-msg"), e.message, "bad"); trialBtn.disabled = false; }
+  });
+
   // ---- renew: pick a key, then a plan ----
   let renewKey = "";
   document.querySelectorAll(".renew").forEach((b) => b.addEventListener("click", () => {

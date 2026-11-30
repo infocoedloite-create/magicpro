@@ -60,20 +60,30 @@
       </div>
     {% endif %}
 
+    {% if trial_days %}
+    <div class="box stack" id="trial" data-link="{{ link_id }}" data-mode="{{ mode }}">
+      <h2>Try it free</h2>
+      <p class="muted">New here? Start a <b>{{ trial_days|int }}-day free trial</b> — no payment. It activates this PC right away{% if mode != "activate" %} once you open Magic Pro{% endif %}.</p>
+      <div><button class="btn primary big" type="button" id="b-trial">Start my {{ trial_days|int }}-day free trial</button></div>
+      <p class="notice" id="trial-msg" role="status" hidden></p>
+    </div>
+    {% endif %}
+
     <div class="box stack" id="buy">
       <h2>{% if own %}Buy or renew{% else %}Buy a subscription{% endif %}</h2>
       <p class="notice" id="renewing" hidden></p>
-      {% if test_mode and razorpay %}<p class="notice test">Test mode: payments use Razorpay's test cards and UPI ids. No real money moves.</p>{% endif %}
+      {% if test_mode and razorpay %}<p class="notice test">Test mode: payments use Razorpay's test cards. No real money moves.</p>{% endif %}
       {% if not plans %}
         <p class="muted">No subscription plans are on sale yet. Please check back soon.</p>
       {% elif not razorpay %}
         <p class="notice">Payments aren't available right now ({{ pay_problem }}). Please try again later.</p>
       {% else %}
+        <p class="small muted">Subscriptions are billed in US dollars.</p>
         <div class="kpis">
           {% for p in plans %}
           <div class="kpi">
             <span class="muted small">{{ p.name }}{% if p.popular %} · popular{% endif %}</span>
-            <b>{{ p.price_inr|inr }}</b>
+            <b>{{ p.price_usd|usd }}</b>
             <span class="muted small">{{ p.days|int }} days on one PC</span>
             <button class="btn primary buy" type="button" data-plan="{{ p.id }}" style="margin-top:8px">Buy</button>
           </div>

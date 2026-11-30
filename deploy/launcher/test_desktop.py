@@ -229,6 +229,13 @@ def test_admin_create_and_start_now():
     # a plain create (no start_now) still leaves the clock for first activation
     r2 = admin.post("/api/admin/desktop/keys", json={"count": 2, "days": 15}).json()
     assert len(r2["keys"]) == 2 and not r2["started"] and L.get(r2["keys"][0])["activated"] is None
+    # admin "start" starts a plain key's subscription now; deactivate/activate (revoke/unrevoke) toggle it
+    k2 = r2["keys"][0]
+    lic2 = admin.post("/api/admin/desktop/key", json={"key": k2, "action": "start"}).json()["license"]
+    assert lic2["activated"] == L.clock() and lic2["days_left"] == 15
+    assert admin.post("/api/admin/desktop/key", json={"key": k2, "action": "start"}).status_code == 400  # already started
+    assert admin.post("/api/admin/desktop/key", json={"key": k2, "action": "revoke"}).json()["license"]["state"] == "revoked"
+    assert admin.post("/api/admin/desktop/key", json={"key": k2, "action": "unrevoke"}).json()["license"]["state"] != "revoked"
 
 
 def test_unknown_and_locked_keys():
@@ -513,22 +520,22 @@ def test_google_signin_buy_and_renew():
     assert pg.status_code == 200 and "No subscription plans are on sale yet" in pg.text
     assert ravi.post("/api/desktop/order", json={"plan": "m1"}).status_code == 400
     assert ravi.post("/api/admin/desktop/plans", json={"plans": []}).status_code == 403
-    bad = admin.post("/api/admin/desktop/plans", json={"plans": [{"name": "x", "days": 0, "price_inr": 5}]})
+    bad = admin.post("/api/admin/desktop/plans", json={"plans": [{"name": "x", "days": 0, "price_usd": 5}]})
     assert bad.status_code == 400 and "days" in bad.json()["detail"]
     saved = admin.post("/api/admin/desktop/plans", json={"plans": [
-        {"name": "1 month", "days": 30, "price_inr": 999, "on_sale": True},
-        {"name": "12 months", "days": 365, "price_inr": 7999, "on_sale": True, "popular": True},
-        {"name": "Old", "days": 7, "price_inr": 99, "on_sale": False}]}).json()["plans"]
+        {"name": "1 month", "days": 30, "price_usd": 300, "on_sale": True},
+        {"name": "12 months", "days": 365, "price_usd": 2000, "on_sale": True, "popular": True},
+        {"name": "Old", "days": 7, "price_usd": 99, "on_sale": False}]}).json()["plans"]
     ids = {p["name"]: p["id"] for p in saved}
     assert admin.get("/api/admin/desktop/plans").json()["plans"] == saved
     pg = ravi.get(f"/desktop/activate/{lid}")
-    assert "₹999" in pg.text and "₹7,999" in pg.text and ">Old<" not in pg.text
+    assert "$300" in pg.text and "$2,000" in pg.text and ">Old<" not in pg.text
     assert "have a subscription yet" in pg.text
     assert ravi.post("/api/desktop/order", json={"plan": ids["Old"]}).status_code == 400          # not on sale
 
     # buy: Razorpay order -> Checkout -> verified signature -> a key for ravi -> this PC activated
     o = ravi.post("/api/desktop/order", json={"plan": ids["1 month"], "link_id": lid}).json()
-    assert o["amount"] == 99900 and o["key"] == "rzp_test_abc" and fr.orders[-1]["amount"] == 99900
+    assert o["amount"] == 30000 and o["currency"] == "USD" and o["key"] == "rzp_test_abc" and fr.orders[-1]["amount"] == 30000
     assert ravi.post("/api/desktop/pay/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_d1",
                                                       "razorpay_signature": "00"}).status_code == 400
     v = ravi.post("/api/desktop/pay/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_d1",
@@ -542,7 +549,7 @@ def test_google_signin_buy_and_renew():
     assert st["active"] and st["email"] == "ravi@gmail.com" and st["days_left"] == 30
 
     # the webhook for the same payment changes nothing (one key per order); the hours checkout refuses it
-    assert webhook(app, "payment.captured", "pay_d1", o["order_id"], 99900) == {"ok": True, "credited": False}
+    assert webhook(app, "payment.captured", "pay_d1", o["order_id"], 30000) == {"ok": True, "credited": False}
     assert ravi.post("/api/pay/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_d1",
                                               "razorpay_signature": checkout_sig(o["order_id"], "pay_d1")}).status_code == 404
     assert len(app.state.licenses.for_user("g-ravi")) == 1
@@ -550,7 +557,7 @@ def test_google_signin_buy_and_renew():
 
     # a payment confirmed only by the webhook (the browser was closed) still makes the key
     o2 = ravi.post("/api/desktop/order", json={"plan": ids["12 months"]}).json()
-    assert webhook(app, "order.paid", "pay_d2", o2["order_id"], 799900) == {"ok": True, "credited": True}
+    assert webhook(app, "order.paid", "pay_d2", o2["order_id"], 200000) == {"ok": True, "credited": True}
     assert len(app.state.licenses.for_user("g-ravi")) == 2
     assert webhook(app, "order.paid", "pay_dx", o2["order_id"], 100)["ok"] is False       # wrong amount refused
 
@@ -579,10 +586,29 @@ def test_google_signin_buy_and_renew():
                                                      "razorpay_signature": checkout_sig(o3["order_id"], "x")}).status_code == 404
     # the subscribe page (the app's Renew button) lists ravi's keys with Renew buttons and the plans
     sub = ravi.get("/desktop/subscribe")
-    assert sub.status_code == 200 and key in sub.text and 'class="btn ghost renew"' in sub.text and "₹999" in sub.text
+    assert sub.status_code == 200 and key in sub.text and 'class="btn ghost renew"' in sub.text and "$300" in sub.text
     anon = TestClient(app, base_url=SITE).get("/desktop/subscribe", follow_redirects=False)
     assert anon.headers["location"] == "/login?next=/desktop/subscribe"
     assert "/desktop/subscribe" in TestClient(app, base_url=SITE).get("/download").text
+
+
+def test_free_trial():
+    app = build()                       # DESKTOP_TRIAL_DAYS unset -> 2 days
+    net = Net(app)
+    L = app.state.licenses
+    tim = browser(app, "g-tim", "tim@gmail.com")
+    sub = tim.get("/desktop/subscribe")
+    assert sub.status_code == 200 and "2-day free trial" in sub.text
+    r = tim.post("/api/desktop/trial", json={}).json()
+    key = r["key"]
+    lic = L.get(key)
+    assert lic["trial"] and lic["plan"] == "Free trial" and lic["sub"] == "g-tim"
+    assert lic["activated"] == L.clock() and lic["expires"] == L.clock() + 2 * 86400
+    assert tim.post("/api/desktop/trial", json={}).status_code == 400     # once per account
+    assert "2-day free trial" not in tim.get("/desktop/subscribe").text   # no longer offered
+    # the trial activates a PC and counts 2 days; buying later clears the trial flag
+    a = client(net, PC_A, "tr1")
+    assert activate(a, tim, key).status_code == 200 and a.poll()["active"] and a.status()["days_left"] == 2
 
 
 def test_gate():

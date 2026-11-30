@@ -51,11 +51,11 @@ class Razorpay:
             return "Live payments are switched off."
         return "" if self.key_id.startswith("rzp_test_") else "Payments are in test mode, but the key is not a test key."
 
-    async def create_order(self, amount: int, receipt: str, notes: dict) -> dict:
+    async def create_order(self, amount: int, receipt: str, notes: dict, currency: str = "INR") -> dict:
         if self.problem():
             raise RuntimeError(self.problem())
         async with httpx.AsyncClient(timeout=20, transport=self.transport, auth=(self.key_id, self.key_secret)) as c:
-            r = await c.post(f"{API}/orders", json={"amount": amount, "currency": "INR", "receipt": receipt[:40],
+            r = await c.post(f"{API}/orders", json={"amount": amount, "currency": currency, "receipt": receipt[:40],
                                                    "notes": notes})
         if r.status_code >= 300:
             raise RuntimeError(f"Razorpay refused the order ({r.status_code}).")

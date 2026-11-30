@@ -147,10 +147,11 @@ def version_tuple(v) -> tuple:
 class Licenses:
     """All licence rules, on the website's Store backend (memory in tests, Firestore on Cloud Run)."""
 
-    def __init__(self, store, private_key=None, offline_hours=72.0):
+    def __init__(self, store, private_key=None, offline_hours=72.0, trial_days=2.0):
         self.db, self.b, self.clock = store, store.b, store.clock
         self.priv = private_key
         self.offline_s = float(offline_hours) * 3600
+        self.trial_days = float(trial_days)
 
     @property
     def ready(self):
@@ -231,6 +232,11 @@ class Licenses:
                     lic["days"] = max(1.0, float(lic["days"]) + d)
             elif action == "release":       # free the key from its Google account too (reissue to someone else)
                 lic.update(sub="", email="", name="", machine=None)
+            elif action == "start":         # start the subscription now, without waiting for a PC
+                if lic.get("activated"):
+                    raise ValueError("This key's subscription has already started.")
+                lic["activated"] = t
+                lic["expires"] = t + float(lic["days"]) * 86400
             else:
                 raise ValueError("Unknown action.")
             _event(lic, t, action, f"{days:g} days" if action == "extend" else "")
@@ -512,17 +518,54 @@ class Licenses:
                        "revoked": False, "machine": None, "moves": 0, "last_seen": None, "events": [],
                        "order_id": order_id}
                 _event(lic, t, "bought", f"order {order_id}")
+            if lic.get("trial"):            # a paid purchase replaces the free-trial flag
+                lic.pop("trial", None)
             v.set("licenses", key, lic)
+            # desktop revenue is in USD cents; kept apart from the INR hour-pack revenue
             day = storemod.day_key(t)
             st = v.get("stats", day) or {"day": day}
-            field = "revenue_live_paise" if o.get("live") else "revenue_test_paise"
-            st[field] = st.get(field, 0) + int(o["amount"])
             st["desktop_sold"] = st.get("desktop_sold", 0) + 1
+            st["desktop_usd_cents"] = st.get("desktop_usd_cents", 0) + int(o["amount"])
             v.set("stats", day, st)
             o.update(status="paid", payment_id=payment_id, paid_t=t, license_key=key)
             v.set("orders", order_id, o)
             return True, o
         return self.b.run(fn)
+
+    # ----- free trial (new users) -----
+    def trial_eligible(self, user):
+        if self.trial_days <= 0 or not user:
+            return False
+        u = self.b.run(lambda v: v.get("users", user["sub"])) or {}
+        return not u.get("desktop_trial")
+
+    def start_trial(self, user):
+        """Give a new user a free trial key (started now), once per account."""
+        t, days = self.clock(), self.trial_days
+        if days <= 0:
+            raise ValueError("Free trials aren't available right now.")
+        email = user["email"].lower()
+        sub = user["sub"]
+
+        def fn(v):
+            u = v.get("users", sub)
+            if not u:
+                raise ValueError("Sign in first.")
+            if u.get("desktop_trial"):
+                raise ValueError("You've already used your free trial.")
+            k = new_key()
+            while v.get("licenses", k):
+                k = new_key()
+            lic = {"key": k, "days": days, "plan": "Free trial", "note": f"{days:g}-day free trial",
+                   "email_lock": email, "created": t, "created_by": "trial", "sub": sub, "email": email,
+                   "name": u.get("name", ""), "activated": t, "expires": t + days * 86400, "revoked": False,
+                   "machine": None, "moves": 0, "last_seen": None, "events": [], "trial": True}
+            _event(lic, t, "trial", f"{days:g} days")
+            v.set("licenses", k, lic)
+            u["desktop_trial"] = k
+            v.set("users", sub, u)
+            return k
+        return self.get(self.b.run(fn))
 
 
 class Mailer:
@@ -600,10 +643,11 @@ def check_manifest(m) -> dict:
 
 
 def default_plans():
-    """DESKTOP_PLANS='[{"id":"m1","name":"1 month","days":30,"price_inr":999,"on_sale":true}, ...]'.
-    The built-in ones are placeholders and start NOT on sale: set real prices on the admin page first."""
-    default = [{"id": "m1", "name": "1 month", "days": 30, "price_inr": 999, "on_sale": False, "popular": False},
-               {"id": "m12", "name": "12 months", "days": 365, "price_inr": 7999, "on_sale": False, "popular": True}]
+    """DESKTOP_PLANS='[{"id":"m1","name":"1 month","days":30,"price_usd":300,"on_sale":true}, ...]'.
+    Desktop subscriptions are billed in US dollars. Prices here are placeholders, NOT on sale."""
+    default = [{"id": "m1", "name": "1 month", "days": 30, "price_usd": 300, "on_sale": False, "popular": False},
+               {"id": "m6", "name": "6 months", "days": 180, "price_usd": 1200, "on_sale": False, "popular": False},
+               {"id": "m12", "name": "12 months", "days": 365, "price_usd": 2000, "on_sale": False, "popular": True}]
     try:
         plans = json.loads(os.environ.get("DESKTOP_PLANS", "")) or default
     except ValueError:
@@ -625,14 +669,15 @@ def clean_plan(p) -> dict:
         raise ValueError("Every plan needs a name.")
     pid = re.sub(r"[^a-z0-9-]", "", str(p.get("id") or name).lower().replace(" ", "-"))[:20] or secrets.token_hex(3)
     try:
-        days, price = float(p.get("days", 0)), float(p.get("price_inr", 0))
+        days = float(p.get("days", 0))
+        price = float(p.get("price_usd", p.get("price_inr", 0)))      # price_inr: migrate an older saved plan
     except (TypeError, ValueError) as e:
         raise ValueError(f"{name}: days and price must be numbers.") from e
     if not 1 <= days <= 3660:
         raise ValueError(f"{name}: days must be between 1 and 3660.")
     if not 1 <= price <= 1_000_000:
-        raise ValueError(f"{name}: the price must be between ₹1 and ₹10,00,000.")
-    return {"id": pid, "name": name, "days": days, "price_inr": round(price, 2), "on_sale": bool(p.get("on_sale")),
+        raise ValueError(f"{name}: the price (USD) must be between $1 and $1,000,000.")
+    return {"id": pid, "name": name, "days": days, "price_usd": round(price, 2), "on_sale": bool(p.get("on_sale")),
             "popular": bool(p.get("popular"))}
 
 
@@ -669,7 +714,8 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
     if release_pubkey is None:
         release_pubkey = os.environ.get("DESKTOP_RELEASE_PUBKEY", "").strip()
     mail = mailer or Mailer.from_env()
-    L = Licenses(db, private_key, offline_hours)
+    trial_days = float(os.environ.get("DESKTOP_TRIAL_DAYS", "2"))
+    L = Licenses(db, private_key, offline_hours, trial_days)
     app.state.licenses = L
 
     def need_ready():
@@ -742,7 +788,8 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
                     lic=lic_view(lic, t) if lic else None, own=mine_,
                     usable=[k for k in mine_ if k["state"] not in ("revoked", "expired")],
                     plans=L.get_plans(on_sale_only=True), pay_problem=(rp.problem() if rp else "Payments are not set up."),
-                    razorpay=bool(rp and not rp.problem()))
+                    razorpay=bool(rp and not rp.problem()),
+                    trial_days=(L.trial_days if L.trial_eligible(u) else 0))
 
     @app.get("/desktop/activate/{link_id}", response_class=HTMLResponse)
     def activate_page(request: Request, link_id: str):
@@ -773,10 +820,10 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
             lic = await run_in_threadpool(L.get, renew)
             if not lic or lic.get("sub") != u["sub"] or lic.get("revoked"):
                 raise HTTPException(400, "You can only renew a subscription key of your own.")
-        amount = int(round(float(plan["price_inr"]) * 100))
+        amount = int(round(float(plan["price_usd"]) * 100))     # US dollars, in cents
         receipt = f"mpd-{secrets.token_hex(8)}"
         try:
-            o = await rp.create_order(amount, receipt, {"sub": u["sub"], "desktop_plan": plan["id"]})
+            o = await rp.create_order(amount, receipt, {"sub": u["sub"], "desktop_plan": plan["id"]}, currency="USD")
         except RuntimeError as e:
             raise HTTPException(502, str(e)) from e
         # the order keeps its own copy of the plan: editing plans later never changes what was bought
@@ -784,9 +831,19 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
         await run_in_threadpool(db.create_order, {
             "order_id": o["id"], "kind": "desktop", "sub": u["sub"], "email": u["email"].lower(), "name": u.get("name", ""),
             "plan": plan["id"], "plan_name": plan["name"], "days": plan["days"], "pack_label": label, "amount": amount,
-            "receipt": receipt, "live": rp.live, "renew_key": renew, "link_id": str(body.get("link_id", ""))[:40]})
-        return {"order_id": o["id"], "amount": amount, "currency": "INR", "key": rp.key_id, "name": settings.brand,
+            "currency": "USD", "receipt": receipt, "live": rp.live, "renew_key": renew, "link_id": str(body.get("link_id", ""))[:40]})
+        return {"order_id": o["id"], "amount": amount, "currency": "USD", "key": rp.key_id, "name": settings.brand,
                 "description": f"Magic Pro Desktop, {plan['name']}", "email": u["email"], "user_name": u.get("name", "")}
+
+    @app.post("/api/desktop/trial")
+    async def desktop_trial(request: Request, body: dict = Body(default={})):
+        u = await run_in_threadpool(need_user, request)
+        need_ready()
+        try:
+            lic = await run_in_threadpool(L.start_trial, u)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"ok": True, "key": lic["key"], "license": lic_view(lic, L.clock())}
 
     @app.post("/api/desktop/pay/verify")
     def desktop_pay_verify(request: Request, body: dict = Body(...)):
@@ -881,7 +938,7 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
             plans = L.set_plans(body.get("plans"))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        db.audit(a["email"], "desktop_plans", "", ", ".join(f"{p['name']} {p['days']:g}d ₹{p['price_inr']:g}"
+        db.audit(a["email"], "desktop_plans", "", ", ".join(f"{p['name']} {p['days']:g}d ${p['price_usd']:g}"
                                                            f"{'' if p['on_sale'] else ' (off)'}" for p in plans))
         return {"plans": plans}
 

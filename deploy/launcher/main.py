@@ -90,6 +90,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
     jenv = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=select_autoescape(["html"]))
     jenv.filters["hms"] = hms
     jenv.filters["inr"] = lambda p: f"₹{float(p):,.0f}"
+    jenv.filters["usd"] = lambda p: f"${float(p):,.0f}"
     jenv.filters["hours"] = lambda h: f"{float(h):g} hour{'' if float(h) == 1 else 's'}"
 
     app = FastAPI(title="Magic Pro", docs_url=None, redoc_url=None, openapi_url=None)

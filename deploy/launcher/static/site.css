@@ -174,9 +174,10 @@ input, select { min-height: 44px; border-radius: var(--r); border: 1px solid var
 .cards.two { grid-template-columns: repeat(2, minmax(0, 360px)); }
 .home .signin-closed { color: var(--bad); }
 /* admin */
-.admin-nav { display: flex; flex-wrap: wrap; gap: 6px 18px; position: sticky; top: 68px; z-index: 5; background: var(--bg); padding: 8px 0; border-bottom: 1px solid var(--line); }
-.admin-nav a { color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px; padding: 10px 0; }
-.admin-nav a:hover { color: var(--ink); }
+.admin-nav { display: flex; flex-wrap: wrap; gap: 6px 10px; position: sticky; top: 68px; z-index: 5; background: var(--bg); padding: 8px 0; border-bottom: 1px solid var(--line); }
+.admin-nav a { color: var(--muted); text-decoration: none; font-weight: 600; font-size: 14px; padding: 8px 14px; border-radius: var(--r); border: 1px solid transparent; }
+.admin-nav a:hover { color: var(--ink); background: var(--surface-2); }
+.admin-nav a.active { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .admin .box { scroll-margin-top: 140px; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 12px 0; }
 .kpi { border: 1px solid var(--line); border-radius: var(--r); padding: 14px; display: grid; gap: 2px; }
