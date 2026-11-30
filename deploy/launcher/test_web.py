@@ -366,7 +366,9 @@ def test_dl_streaming_and_traversal():
     try:
         r = c.get("/dl/__probe.bin")
         assert r.status_code == 200 and r.content == data
-        assert "content-length" not in {k.lower() for k in r.headers}, "should be chunked, no Content-Length"
+        assert "content-length" not in {k.lower() for k in r.headers}, "GET should be chunked, no Content-Length"
+        h = c.head("/dl/__probe.bin")
+        assert h.status_code == 200 and h.headers.get("content-length") == str(len(data)) and h.content == b""
         assert c.get("/dl/does-not-exist.bin").status_code == 404
         # path traversal in every form stays inside downloads/
         for bad in ("/dl/../main.py", "/dl/..%2fmain.py", "/dl/%2e%2e/main.py", "/dl/sub/../../main.py"):

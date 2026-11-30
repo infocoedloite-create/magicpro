@@ -23,7 +23,7 @@ from urllib.parse import quote, urlparse
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -138,13 +138,17 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
     DL_DIR = (HERE / "downloads").resolve()
     DL_DIR.mkdir(exist_ok=True)
 
-    @app.get("/dl/{path:path}")
-    def dl_file(path: str):
+    @app.api_route("/dl/{path:path}", methods=["GET", "HEAD"])
+    def dl_file(path: str, request: Request):
         f = (DL_DIR / path).resolve()
         if f != DL_DIR and DL_DIR not in f.parents:
             raise HTTPException(404)
         if not f.is_file():
             raise HTTPException(404, "Not found.")
+        head = {"Content-Disposition": f'attachment; filename="{f.name}"', "Cache-Control": "public, max-age=300"}
+        if request.method == "HEAD":
+            # the size for link checkers / download managers, with no body (so the Cloud Run cap never applies)
+            return Response(headers={**head, "Content-Length": str(f.stat().st_size)}, media_type="application/octet-stream")
 
         def chunks():
             with open(f, "rb") as fh:
@@ -153,9 +157,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
                     if not b:
                         break
                     yield b
-        return StreamingResponse(chunks(), media_type="application/octet-stream",
-                                 headers={"Content-Disposition": f'attachment; filename="{f.name}"',
-                                          "Cache-Control": "public, max-age=300"})
+        return StreamingResponse(chunks(), media_type="application/octet-stream", headers=head)
     app.state.store, app.state.pool, app.state.settings = db, pool, S
 
     machine = ("/api/gpu/usage", "/api/pay/webhook", "/api/node/heartbeat", "/api/pool/tick")
