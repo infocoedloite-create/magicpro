@@ -54,7 +54,8 @@
     try {
       const r = await fetch("/desktop/api/status", { cache: "no-store" });
       const s = await r.json();
-      document.getElementById("dk-tb-ver").textContent = "v" + s.version;
+      const gpu = s.setup && s.setup.gpu && s.setup.gpu.name;
+      document.getElementById("dk-tb-ver").textContent = "v" + s.version + (gpu ? " · " + gpu : "");
       const u = s.update || {};
       if (["available", "downloading", "installing"].includes(u.state)) {
         upd.hidden = false;

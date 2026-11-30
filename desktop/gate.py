@@ -31,6 +31,7 @@ CLOUD_ONLY = ("/api/gpu/stop", "/api/gpu/tunnel")      # GPU-pool controls of th
 INJECT = ('<link rel="icon" href="/desktop/static/icon.png">'
           '<link rel="stylesheet" href="/desktop/static/desktop.css">'
           '<script src="/desktop/static/titlebar.js" defer></script>'
+          '<script src="/desktop/static/studio.js" defer></script>'
           '<script src="/desktop/static/badge.js" defer></script>')
 
 
