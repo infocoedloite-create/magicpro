@@ -1,5 +1,6 @@
 """Download the public models. InSwapper 512 / 512 Live / Studio are not public: copy those
 .onnx files into models/swappers yourself."""
+import hashlib
 import io
 import sys
 import urllib.request
@@ -15,7 +16,21 @@ FILES = {
     ROOT / "enhancers" / "gfpgan_1.4.onnx": [f"{FF}/models-3.0.0/gfpgan_1.4.onnx", f"{FF}/models/gfpgan_1.4.onnx"],
     ROOT / "enhancers" / "gpen_bfr_512.onnx": [f"{FF}/models-3.0.0/gpen_bfr_512.onnx", f"{FF}/models/GPEN-BFR-512.onnx"],
 }
+# Hands and objects in front of the face stay real (app/occluder.py). FaceOcc (MIT licence,
+# huggingface.co/mertakin/FaceOcc) exported once by tools/export_faceocc.py; served next to the
+# desktop installer from deploy/launcher/downloads/models/ (copy it there before a website deploy).
+SITES = ("https://magicpro-desk.nacgenai.in", "https://magicpro.nacgenai.in")
+FILES[ROOT / "occluder" / "faceocc.onnx"] = [f"{s}/dl/models/faceocc.onnx" for s in SITES]
+# Files we host ourselves are checked against their SHA-256, so a broken or altered download is refused.
+SHA256 = {ROOT / "occluder" / "faceocc.onnx": "a8817f768a5762211686c1a2ad1d7ca5cfda5a235967805f8f8f7c63e37c30c7"}
 BUFFALO = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"
+
+
+def check(dest, data):
+    """Raise when a file with a known SHA-256 doesn't match (a cut-off or altered download)."""
+    want = SHA256.get(dest)
+    if want and hashlib.sha256(data).hexdigest() != want:
+        raise ValueError(f"{dest.name}: checksum mismatch")
 
 
 def fetch(url):
@@ -49,9 +64,12 @@ def main():
         if dest.exists():
             continue
         print(dest.name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         for url in urls:
             try:
-                dest.write_bytes(fetch(url))
+                data = fetch(url)
+                check(dest, data)
+                dest.write_bytes(data)
                 break
             except Exception as e:  # noqa: BLE001
                 print(f"  {url} -> {e}")

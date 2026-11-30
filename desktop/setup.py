@@ -207,6 +207,8 @@ class Setup:
             for url in urls:
                 try:
                     data = self._fetch(url, step, name)
+                    if dest is not None:
+                        dm.check(dest, data)                 # our own hosted files carry a SHA-256
                     break
                 except Exception as e:  # noqa: BLE001
                     self._set(line=f"{url} -> {e}")
@@ -219,6 +221,7 @@ class Setup:
                         if n in ("det_10g.onnx", "w600k_r50.onnx", "2d106det.onnx"):
                             (dm.ROOT / n).write_bytes(z.read(member))
             else:
+                dest.parent.mkdir(parents=True, exist_ok=True)     # e.g. models/occluder
                 tmp = dest.with_suffix(".part")
                 tmp.write_bytes(data)
                 tmp.replace(dest)

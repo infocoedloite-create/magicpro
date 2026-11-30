@@ -75,7 +75,7 @@
     <h2>Pricing</h2>
     <p class="lede narrow">Two ways to use Magic Pro: stream from the cloud and pay {{ "with credits" if cph else "by the hour" }}, or run it on your own PC on a subscription.</p>
 
-    <h3 style="margin-top:28px">Web app · stream from the cloud</h3>
+    <h3 style="margin-top:28px">Web app · {{ "Credit packs" if cph else "Hour packs" }}: stream from the cloud</h3>
     <p class="lede narrow">Time counts down only while your camera is streaming. Pause, close the tab or come back next week: unused {{ "credits" if cph else "hours" }} stay on your account.{% if cph %} {{ cph|int }} credits = 60 minutes of streaming.{% endif %}</p>
     {% if packs %}
     <div class="cards {{ 'three' if packs|length == 3 else ('two' if packs|length <= 2 else 'four') }}">
