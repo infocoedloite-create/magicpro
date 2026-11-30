@@ -276,6 +276,27 @@
     tr.dataset.id = p.id || "";
     return tr;
   };
+
+  // ---- installs: every PC that has the app, subscribed or not ----
+  async function loadInstalls() {
+    const r = await call("/api/admin/desktop/installs");
+    $("#di-count").textContent = `· ${r.total} install${r.total === 1 ? "" : "s"} · ${r.subscribed} subscribed, ${r.not_subscribed} not`;
+    const only = $("#di-only").checked;
+    const rows = (only ? r.installs.filter((i) => !i.subscribed) : r.installs);
+    $("#di-rows").replaceChildren(...rows.map((i) => {
+      const sub = i.subscribed
+        ? el("span", { textContent: `${i.state}${i.days_left != null ? " · " + i.days_left + " d" : ""}` })
+        : el("b", { className: "bad", textContent: "not subscribed" });
+      return el("tr", {},
+        td(i.name || "PC", i.gpu ? el("div", { className: "muted small", textContent: i.gpu }) : null),
+        td(i.app_version ? "v" + i.app_version : "", i.channel && i.channel !== "stable" ? " (" + i.channel + ")" : ""),
+        td(sub), td(i.subscribed ? (i.email || i.key) : "–"),
+        td(when(i.first_seen)), td(when(i.last_seen)));
+    }));
+    if (!rows.length) $("#di-rows").replaceChildren(el("tr", {}, el("td", { colSpan: 6, className: "muted", textContent: only ? "No not-subscribed installs." : "No installs reported yet. They appear here when the desktop app is opened." })));
+  }
+  $("#di-only").addEventListener("change", () => loadInstalls().catch((e) => msg(e.message, "bad")));
+
   async function loadPlans() {
     const { plans, pay_problem } = await call("/api/admin/desktop/plans");
     $("#dp-rows").replaceChildren(...plans.map((p) => planRow(p)));
@@ -344,7 +365,7 @@
   }
   setupTabs();
 
-  const all = [loadOverview, loadUsers, loadPackages, loadLimits, loadInvites, loadPool, loadDesktop, loadPlans, loadAudit];
+  const all = [loadOverview, loadUsers, loadPackages, loadLimits, loadInvites, loadPool, loadDesktop, loadInstalls, loadPlans, loadAudit];
   Promise.all(all.map((f) => f().catch((e) => msg(e.message, "bad"))));
   setInterval(() => { loadOverview().catch(() => {}); loadPool(); }, 15000);
   document.addEventListener("click", (e) => { if (e.target.closest("button")) setTimeout(loadAudit, 400); });

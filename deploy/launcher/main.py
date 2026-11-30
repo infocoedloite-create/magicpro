@@ -95,6 +95,10 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
 
     app = FastAPI(title="Magic Pro", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    # the Windows installer is served from the site itself (no storage bucket needed): deploy with
+    # the .exe in deploy/launcher/downloads/, and the /download page links to it
+    (HERE / "downloads").mkdir(exist_ok=True)
+    app.mount("/dl", StaticFiles(directory=HERE / "downloads"), name="dl")
     app.state.store, app.state.pool, app.state.settings = db, pool, S
 
     machine = ("/api/gpu/usage", "/api/pay/webhook", "/api/node/heartbeat", "/api/pool/tick")

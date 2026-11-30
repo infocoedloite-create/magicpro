@@ -107,9 +107,10 @@ def http_json(method, url, body=None, timeout=20):
 
 # ---------------- the licence ----------------
 class LicenseClient:
-    def __init__(self, server, pubkey, state_file, machine_fn=machinemod.collect, http=http_json, clock=time.time):
+    def __init__(self, server, pubkey, state_file, machine_fn=machinemod.collect, http=http_json, clock=time.time,
+                 channel="stable"):
         self.server, self.pubkey, self.file = server.rstrip("/"), pubkey, state_file
-        self.http, self.clock, self.machine_fn = http, clock, machine_fn
+        self.http, self.clock, self.machine_fn, self.channel = http, clock, machine_fn, channel
         self.lock = threading.RLock()
         self.listeners = []
         self.pending = None             # activation in progress: {link_id, poll_token, code, url, exp}
@@ -336,12 +337,21 @@ class LicenseClient:
     def wake(self):
         self._wake.set()
 
+    def report_install(self, channel="stable"):
+        """Tell the website this PC has the app, so the admin sees installs that never subscribed."""
+        try:
+            self.http("POST", f"{self.server}/api/desktop/seen",
+                      {"machine": self._need_machine(), "app_version": VERSION, "channel": channel})
+        except Exception:  # noqa: BLE001  the website may be unreachable; never block start-up
+            pass
+
     def run(self):
-        """Background loop: fingerprint once, then renew at start and every 30 minutes."""
+        """Background loop: fingerprint once, report the install, then renew at start and every 30 minutes."""
         try:
             self.ensure_machine()
         except Exception as e:  # noqa: BLE001
             print(f"[license] reading this PC failed: {e}", flush=True)
+        self.report_install(self.channel)
         while True:
             try:
                 st = self.refresh()

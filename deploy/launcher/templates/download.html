@@ -6,13 +6,15 @@
   <div class="wrap stack" style="max-width:760px">
     <div class="page-head"><h1>Magic Pro Desktop</h1></div>
     <div class="box stack">
-      <p>The studio on your own PC: it runs on your own NVIDIA RTX graphics card (built for the RTX 5070), with no usage hours to buy. You need Windows 10 or 11, an up-to-date NVIDIA driver and a subscription key.</p>
-      {% if release %}
+      <p>The studio on your own PC: it runs on your own graphics card (built for the RTX 5070), with no usage hours to buy. You need Windows 10 or 11 (64-bit), an up-to-date NVIDIA driver and a subscription key.</p>
+      {% set dl = release.full if release else installer %}
+      {% set ver = release.version if release else (installer.version if installer else "") %}
+      {% if dl %}
         <div class="form-row">
-          <a class="btn primary big" href="{{ release.full.url }}" rel="noopener">Download version {{ release.version }}</a>
-          <span class="small muted">{{ (release.full.size / 1048576)|round(0)|int }} MB · Windows 64-bit</span>
+          <a class="btn primary big" href="{{ dl.url }}" download>⬇ Download for Windows{% if ver %} · {{ ver }}{% endif %}</a>
+          <span class="small muted">{{ (dl.size / 1048576)|round(0)|int }} MB · Windows 64-bit</span>
         </div>
-        {% if release.notes %}<p class="small muted">What's new: {{ release.notes }}</p>{% endif %}
+        {% if release and release.notes %}<p class="small muted">What's new: {{ release.notes }}</p>{% endif %}
         <p class="small muted">The installer sets up everything Magic Pro needs, including its GPU runtime and face models (about 4 GB, downloaded once while installing), and can install OBS Studio for the virtual camera. Everything then runs on your own PC. On first start Magic Pro asks for your key and your e-mail address, and e-mails you a 6-digit code to confirm it. Later updates install from inside the app.</p>
       {% else %}
         <p class="notice">The desktop app isn't available for download yet.</p>

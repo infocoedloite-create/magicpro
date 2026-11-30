@@ -35,6 +35,7 @@ import os
 import re
 import secrets
 import time
+from pathlib import Path
 
 from fastapi import Body, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -207,6 +208,40 @@ class Licenses:
 
     def for_user(self, sub):
         return self.b.query("licenses", [("sub", "==", sub)], order="created")
+
+    # ----- installs: every PC that has the app, whether or not it ever activated a key -----
+    def record_install(self, machine, app_version="", channel="stable"):
+        """The app phones home at start-up. Keyed by the PC fingerprint; no licence needed."""
+        t = self.clock()
+
+        def fn(v):
+            d = v.get("installs", machine["id"]) or {"id": machine["id"], "first_seen": t, "starts": 0}
+            d.update(name=machine.get("name", ""), gpu=machine.get("gpu", ""), cpu=machine.get("cpu", ""),
+                     os=machine.get("os", ""), app_version=str(app_version)[:20],
+                     channel=channel if channel in CHANNELS else "stable", last_seen=t, starts=int(d.get("starts", 0)) + 1)
+            v.set("installs", machine["id"], d)
+        self.b.run(fn)
+
+    def list_installs(self, limit=1000):
+        """Every install, joined to the licence bound to that PC (if any). No key -> not subscribed."""
+        installs = self.b.query("installs", order="last_seen", limit=limit)
+        by_mid = {}
+        for lic in self.b.query("licenses"):
+            m = lic.get("machine") or {}
+            if m.get("id"):
+                by_mid[m["id"]] = lic
+        now = self.clock()
+        out = []
+        for d in installs:
+            lic = by_mid.get(d["id"])
+            v = lic_view(lic, now, admin=True) if lic else None
+            out.append({"id": d["id"], "name": d.get("name", ""), "gpu": d.get("gpu", ""), "os": d.get("os", ""),
+                        "app_version": d.get("app_version", ""), "channel": d.get("channel", "stable"),
+                        "first_seen": d.get("first_seen"), "last_seen": d.get("last_seen"), "starts": d.get("starts", 0),
+                        "subscribed": bool(lic), "state": v["state"] if v else "not subscribed",
+                        "key": v["key"] if v else "", "email": v["email"] if v else "",
+                        "plan": v["plan"] if v else "", "days_left": v["days_left"] if v else None})
+        return out
 
     def admin_action(self, key, action, days=0.0):
         t = self.clock()
@@ -779,6 +814,16 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
         m = L.get_release(channel if channel in CHANNELS else "stable")
         return m or {}
 
+    @app.post("/api/desktop/seen")
+    async def seen(body: dict = Body(...)):
+        """The app reports itself at start-up so the admin can see installs that never subscribed."""
+        try:
+            machine = clean_machine(body.get("machine"))
+        except HTTPException:
+            return {"ok": False}
+        await run_in_threadpool(L.record_install, machine, body.get("app_version", ""), str(body.get("channel", "stable")))
+        return {"ok": True}
+
     # ----- the pages the app opens in the browser: sign in with Google, buy, pick, activate -----
     def account_page(request, u, link=None, link_id=""):
         t = L.clock()
@@ -890,7 +935,15 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
     def download(request: Request):
         u = current(request)
         mine_ = [lic_view(x, L.clock()) for x in L.for_user(u["sub"])] if u else []
-        return page("download.html", request, release=L.get_release("stable"), mine=mine_,
+        # the installer bundled in deploy/launcher/downloads/ (served at /dl), newest first
+        dl_dir = Path(__file__).resolve().parent / "downloads"
+        exes = sorted(dl_dir.glob("MagicPro-Setup-*.exe"), key=lambda p: p.stat().st_mtime) if dl_dir.is_dir() else []
+        installer = None
+        if exes:
+            exe = exes[-1]
+            ver = re.sub(r"MagicPro-Setup-|\.exe", "", exe.name)
+            installer = {"url": f"/dl/{exe.name}", "name": exe.name, "version": ver, "size": exe.stat().st_size}
+        return page("download.html", request, release=L.get_release("stable"), installer=installer, mine=mine_,
                     subscribe_url=f"{account}/desktop/subscribe")
 
     # ----- admin -----
@@ -925,6 +978,14 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
             raise HTTPException(400, str(e)) from e
         db.audit(a["email"], f"desktop_key_{action}", key, body.get("days", ""))
         return {"license": lic_view(lic, L.clock(), admin=True)}
+
+    @app.get("/api/admin/desktop/installs")
+    def admin_installs(request: Request):
+        need_admin(request)
+        installs = L.list_installs()
+        return {"installs": installs, "total": len(installs),
+                "subscribed": sum(1 for i in installs if i["subscribed"]),
+                "not_subscribed": sum(1 for i in installs if not i["subscribed"])}
 
     @app.get("/api/admin/desktop/plans")
     def admin_plans(request: Request):

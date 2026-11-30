@@ -16,3 +16,6 @@ keys/
 desktop/_build.json
 pyarmor.bug.log
 .pyarmor/
+
+# website-hosted installer (uploaded at deploy, not committed)
+deploy/launcher/downloads/

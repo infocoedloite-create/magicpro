@@ -126,7 +126,7 @@ def main(argv=None):
                 pass
         threading.Timer(8, lambda: os._exit(0)).start()
 
-    lic = LicenseClient(cfg["server"], cfg["license_pubkey"], paths.LICENSE_FILE)
+    lic = LicenseClient(cfg["server"], cfg["license_pubkey"], paths.LICENSE_FILE, channel=cfg.get("channel", "stable"))
     upd = Updater(cfg["server"], cfg["channel"], cfg["release_pubkey"], paths.UPDATES, on_exit=quit_app)
     setup = Setup()
     gate = Gate(lic, upd, setup, port, life)

@@ -382,7 +382,7 @@ def test_updates():
     assert admin.post("/api/admin/desktop/release", json={"manifest": good}).status_code == 200
     s = u.check()
     assert s["state"] == "available" and s["latest"] == "9.0.0" and not s["mandatory"]
-    assert "Download version 9.0.0" in TestClient(app, base_url=SITE).get("/download").text
+    assert "Download for Windows" in TestClient(app, base_url=SITE).get("/download").text and "9.0.0" in TestClient(app, base_url=SITE).get("/download").text
 
     # a manifest changed after signing (e.g. a compromised website) is ignored by the app
     app.state.licenses.set_release("stable", {**good, "full": {**good["full"], "url": "https://evil.example/x.exe"}})
