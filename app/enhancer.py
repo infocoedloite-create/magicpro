@@ -114,7 +114,10 @@ class FaceEnhancer:
         if visible is not None:                      # never "restore" a hand or phone into a face
             from .occluder import visible_in
             mask = mask * visible_in(visible, M, self.size, outline)
-        if keeps:                                    # real eyelids stay real (the enhancer would reopen them)
-            from .swapper import keep_factor
-            mask = mask * keep_factor(keeps, M, self.size)
+        if keeps:
+            # real eyelids stay real (the enhancer would reopen them), in the enhanced face's tone:
+            # leaving them out of the mask kept the pre-enhancer colour, a grey-blue oval next to
+            # the warmer enhanced skin
+            from .swapper import eye_keeps_into
+            out = eye_keeps_into(np.ascontiguousarray(out, dtype=np.float32), crop, keeps, M, self.size)
         paste_back(frame, out, M, mask)

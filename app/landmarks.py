@@ -30,6 +30,36 @@ def eye_openness(pts106):
     return tuple(out)
 
 
+EYE_PATCH = (64, 40)       # aligned eye patch: 1.0 x 0.625 eye widths
+
+
+def eye_contrast(frame, pts106, side):
+    """How much the real eye shows: the spread of brightness in the middle of an eye patch aligned
+    on the eye corners, relative to the skin above and below it. An open eye (iris, pupil, white)
+    measures about 0.85-1.25, a closed one (lid skin and a lash line) 0.2-0.4, in good and in dim
+    webcam light. Needed because the 106-point lids stay apart on a closed eye (measured 0.15-0.25
+    lid gap on closed eyes, where 0.05 would be right), so the lid gap alone reads them as open."""
+    e = EYES[side]
+    a, b = pts106[e["corners"][0]].astype(np.float32), pts106[e["corners"][1]].astype(np.float32)
+    if a[0] > b[0]:
+        a, b = b, a
+    w = float(np.linalg.norm(b - a))
+    if w < 6:
+        return None
+    pw, ph = EYE_PATCH
+    c, d = (a + b) / 2, (b - a) / w
+    n = np.array([-d[1], d[0]], np.float32)
+    src = np.float32([c - d * w * 0.5 - n * w * 0.3125, c + d * w * 0.5 - n * w * 0.3125,
+                      c - d * w * 0.5 + n * w * 0.3125])
+    M = cv2.getAffineTransform(src, np.float32([[0, 0], [pw, 0], [0, ph]]))
+    patch = cv2.warpAffine(frame, M, (pw, ph), flags=cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE)
+    g = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32) if patch.ndim == 3 else patch.astype(np.float32)
+    skin = float(np.median(np.concatenate([g[:5].ravel(), g[-5:].ravel()])))
+    band = g[int(ph * 0.3):int(ph * 0.7), int(pw * 0.2):int(pw * 0.8)]
+    lo, hi = np.percentile(band, (10, 90))
+    return float((hi - lo) / max(skin, 1.0))
+
+
 def eye_region(pts106, side):
     """An oval over the eye and both lids, sized from the eye corners (still right when the eye is
     a closed slit). -> (polygon in frame coordinates, feather sigma in frame pixels)."""

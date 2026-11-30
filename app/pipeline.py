@@ -19,7 +19,7 @@ import numpy as np
 
 from . import batcher, codec, config
 from .blending import draw_label, mouth_mask, swap_mask
-from .landmarks import Landmarks106, eye_openness, eye_region, face_outline, mouth_polygon
+from .landmarks import Landmarks106, eye_contrast, eye_openness, eye_region, face_outline, mouth_polygon
 from .enhancer import FaceEnhancer
 from .fpsguard import FpsGuard, quality_at
 from .occluder import FaceOccluder
@@ -153,10 +153,18 @@ MAX_FPS = int(os.environ.get("MAGIC_MAX_FPS", "30"))
 # a typical open eye (EYE_OPEN, lid gap / eye width) and only rises with what this person shows, so
 # a stream that starts with the eyes half shut still gets them right.
 EYE_FROM, EYE_FULL, EYE_OPEN = 0.3, 0.6, 0.26
+# The 106-point lids stay apart on a closed eye (user frames 2026-11-30: lid gap 0.15-0.26 with the
+# eyes shut, read as 0-42 % closed), so how the real eye LOOKS decides too: eye_contrast() against
+# this person's own open-eye contrast (starts at EYE_C_OPEN, rises with what the stream shows, sinks
+# back slowly). Below EYE_C_FROM of it the real eyelids start to show, below EYE_C_FULL they are
+# complete. Measured: open 0.84-1.24, closed 0.22-0.38, nearly closed 0.37-0.60. A narrow but open
+# eye still shows its iris (high contrast), so it never counts as closing.
+EYE_C_OPEN, EYE_C_FROM, EYE_C_FULL = 0.8, 0.75, 0.45
 
 
-def closed_eyes(track, face_i, pts, amount=1.0):
-    """-> keep regions [(polygon, sigma, strength)] for the eyes that are closing."""
+def closed_eyes(track, face_i, pts, amount=1.0, frame=None):
+    """-> keep regions [(polygon, sigma, strength)] for the eyes that are closing.
+    frame: the real camera frame (before the swap) for the eye-appearance check."""
     keeps = []
     for side, ratio in enumerate(eye_openness(pts)):
         key = (face_i, side)
@@ -165,7 +173,18 @@ def closed_eyes(track, face_i, pts, amount=1.0):
             base = min(base * 0.8 + ratio * 0.2, 0.5)                       # wider eyes than usual: learn
         track.eye_open[key] = base
         closed = 1.0 - ratio / max(base, 1e-3)
-        want = float(np.clip((closed - EYE_FROM) / (EYE_FULL - EYE_FROM), 0.0, 1.0)) * min(1.0, amount)
+        want = float(np.clip((closed - EYE_FROM) / (EYE_FULL - EYE_FROM), 0.0, 1.0))
+        c = eye_contrast(frame, pts, side) if frame is not None else None
+        if c is not None:
+            cb = track.eye_contrast.get(key, EYE_C_OPEN)
+            if c > cb:
+                cb = min(cb + (c - cb) * 0.2, 1.4)                          # this person's open eye: learn
+            else:
+                cb = max(cb - (cb - c) * 0.001, EYE_C_OPEN * 0.75)          # lighting changed: very slowly
+            track.eye_contrast[key] = cb
+            looks = float(np.clip((EYE_C_FROM - c / cb) / (EYE_C_FROM - EYE_C_FULL), 0.0, 1.0))
+            want = max(want, looks)
+        want *= min(1.0, amount)
         prev = track.eye_keep.get(key, 0.0)
         strength = prev + (want - prev) * (0.7 if want > prev else 0.5)     # fast for a blink, no flicker
         track.eye_keep[key] = strength
@@ -193,6 +212,7 @@ class TrackState:
         self.guard = FpsGuard()       # lowers this stream's cost when it can't keep its frame rate
         self.eye_open = {}            # (face index, side) -> this person's usual open-eye ratio
         self.eye_keep = {}            # (face index, side) -> current keep strength (smoothed)
+        self.eye_contrast = {}        # (face index, side) -> this person's usual open-eye contrast
 
     def tracking(self, now, window=1.0):
         return bool(self.last_faces) and now - self.last_seen < window
@@ -681,7 +701,7 @@ class Engine:
                     outlines.append(face_outline(pts, expand=s.face_mask_expand, chin=s.chin_extend, ears=s.keep_ears))
                     keeps = [mouth_polygon(pts, mouth_mode, s.mouth_size)] if mouth_mode != "off" else []
                     if s.eyes_keep > 0:
-                        keeps += closed_eyes(track, i, pts, s.eyes_keep)
+                        keeps += closed_eyes(track, i, pts, s.eyes_keep, frame)
                     mouths.append(keeps or None)
                 track.outlines = all_pts
 

@@ -60,4 +60,55 @@ assert run([0.05] * 5, amount=0.5)[0][-1] <= 0.5
 poly, sigma = eye_region(face(0.02), 0)
 h = poly[:, 1].max() - poly[:, 1].min()
 assert h > 25 and sigma > 4, (h, sigma)
+
+# ---- the eye's appearance (real frame) decides too: the 106-point lids stay apart on closed eyes ----
+import cv2  # noqa: E402
+
+from app.landmarks import eye_contrast  # noqa: E402
+
+
+def frame(state, width=40.0, light=150):
+    """A skin-coloured frame with both eyes drawn 'open' (whites + dark iris) or 'closed' (lid skin
+    with a thin lash line), matching face()'s eye positions."""
+    img = np.full((400, 400, 3), (light * 0.75, light * 0.85, light), np.uint8)
+    img = cv2.add(img, np.random.default_rng(1).integers(0, 6, img.shape, dtype=np.uint8))   # webcam noise
+    for side in (0, 1):
+        cx = 200 + (side * 2 - 1) * 45
+        if state == "open":
+            cv2.ellipse(img, (cx, 200), (int(width / 2), 7), 0, 0, 360, (225, 225, 230), -1)
+            cv2.circle(img, (cx, 200), 7, (35, 30, 30), -1)
+        else:
+            # a soft lash line, as a webcam shows it (real closed eyes measured 0.22-0.38)
+            cv2.ellipse(img, (cx, 201), (int(width / 2), 1), 0, 0, 180, (light * 0.55, light * 0.62, light * 0.7), 1)
+            img = cv2.GaussianBlur(img, (0, 0), 0.8)
+    return img
+
+
+def run_seen(steps, amount=1.0):
+    """steps: [(landmark open ratio, 'open'|'closed' frame)] -> keep strength per frame."""
+    tr = TrackState()
+    out = []
+    for r, st in steps:
+        keeps = closed_eyes(tr, 0, face(r), amount, frame(st))
+        out.append(max([k[2] for k in keeps], default=0.0))
+    return out
+
+
+op, cl = eye_contrast(frame("open"), face(0.3), 0), eye_contrast(frame("closed"), face(0.3), 0)
+assert op > 0.8 and cl < 0.4, (op, cl)
+assert eye_contrast(frame("open", light=60), face(0.3), 0) > 0.8                 # dim light: still open
+# open eyes, landmarks open: nothing kept
+assert max(run_seen([(0.3, "open")] * 10)) == 0.0
+# narrow but open eyes (0.2): the iris shows, so they never count as closing
+assert max(run_seen([(0.2, "open")] * 10)) == 0.0
+# closed eyes that the landmarks read as only half shut (0.18, as on real webcam frames): fully kept
+s = run_seen([(0.3, "open")] * 8 + [(0.18, "closed")] * 4)
+assert s[7] == 0.0 and s[-1] > 0.9, [round(x, 2) for x in s]
+# ...even with the landmarks reading them as wide open, and from the very first frame
+assert run_seen([(0.26, "closed")] * 4)[-1] > 0.9
+# opening again: back to the swapped eyes within a few frames
+s = run_seen([(0.3, "open")] * 5 + [(0.2, "closed")] * 4 + [(0.3, "open")] * 8)
+assert s[8] > 0.9 and s[-1] < 0.05, [round(x, 2) for x in s]
+# eyes_keep 0 still switches it off
+assert max(run_seen([(0.2, "closed")] * 5, amount=0.0)) == 0.0
 print("eyes: all ok")
