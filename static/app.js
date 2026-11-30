@@ -58,7 +58,7 @@ function fillSelect(sel, items, current, noneLabel) {
   sel.innerHTML = "";
   if (noneLabel) sel.add(new Option(noneLabel, ""));
   for (const m of items) sel.add(new Option(m.detail ? `${m.name} · ${m.detail}` : m.size_mb ? `${m.name} · ${m.size_mb} MB` : m.name, m.id));
-  if (!items.length && !noneLabel) sel.add(new Option("No models in models/swappers", ""));
+  if (!items.length && !noneLabel) sel.add(new Option("Not available yet", ""));
   sel.value = current ?? "";
 }
 
@@ -79,7 +79,24 @@ function applySettings(s) {
 //  * frames in flight = base round trip x fps + 1, where the base is the LOWEST recent round trip
 //    (queueing inflates the average, and steering by it would feed the queue it measures)
 //  * nothing is sent while the socket still holds an unsent frame, so the upload paces itself
-const bs = { running: false, stream: null, ws: null, sendId: 0, recvId: 0, sent: new Map(), rtt: 0, rtts: [], busy: false, cap: null, capCtx: null, outCtx: null, timer: null };
+const bs = { running: false, stream: null, ws: null, sendId: 0, recvId: 0, sent: new Map(), rtt: 0, rtts: [], rttLog: [], busy: false, cap: null, capCtx: null, outCtx: null, timer: null };
+
+/* Network delay: how far the round trip (frame sent -> processed frame back) has grown above the
+   quietest one of the last 10 s. A tunnel or proxy queues whatever it is given, so neither side's
+   socket shows a slow link; this does. */
+function noteRtt(ms) {
+  const now = performance.now();
+  bs.rttLog.push([now, ms]);
+  while (bs.rttLog.length && now - bs.rttLog[0][0] > 10_000) bs.rttLog.shift();
+}
+function netDelay() {
+  const log = bs.rttLog;
+  if (log.length < 5) return { base: 0, queue: 0 };
+  let base = Infinity;
+  for (const [, v] of log) base = Math.min(base, v);
+  const recent = log.slice(-8).map(([, v]) => v).sort((a, b) => a - b);
+  return { base, queue: Math.max(0, recent[recent.length >> 1] - base) };
+}
 // (measured: a cap from the single LOWEST round trip dropped 1 frame in 10 whenever the internet
 // jittered; the low quartile plus 2 spare slots keeps 30 fps without letting a queue grow)
 function baseRtt() {
@@ -118,6 +135,70 @@ function setScreenShape(w, h) {
   sc.style.setProperty("--arh", h);
 }
 
+// Phones: every camera frame becomes the same upright 3:4 portrait picture, however the phone is held.
+// The browser turns the camera image only when the screen rotates; held upside down or with rotation
+// lock, the face would arrive sideways. The tilt sensor says where "up" is, and the frame is turned
+// the rest of the way before it is sent. Fixed size, so the stream never changes shape mid-session.
+const PORTRAIT = { "720p": [720, 960], "1080p": [1080, 1440] };
+const tilt = { rot: 0, on: false };   // clockwise degrees still needed to make the picture upright
+
+function tiltFromSensor(beta, gamma, screenAngle) {
+  // gravity in device coordinates (x to the right edge, y to the top edge), from the W3C angles
+  const b = (beta * Math.PI) / 180, g = (gamma * Math.PI) / 180;
+  const gx = Math.sin(g) * Math.cos(b), gy = -Math.sin(b);
+  if (Math.hypot(gx, gy) < 0.5) return null;                      // lying flat: no clear "up"
+  const up = (Math.atan2(-gx, -gy) * 180) / Math.PI;               // world up, degrees clockwise from the top edge
+  return (((screenAngle - up) % 360) + 360) % 360;                 // what the screen rotation hasn't covered
+}
+function snapTilt(raw, current) {
+  const q = (Math.round(raw / 90) % 4) * 90;
+  const off = Math.min(Math.abs(raw - q), 360 - Math.abs(raw - q));
+  return q !== current && off < 30 ? q : current;                  // switch only well past the 45° line
+}
+function screenAngle() {
+  return (screen.orientation && screen.orientation.angle) ?? window.orientation ?? 0;
+}
+function watchTilt() {
+  if (tilt.on || !("DeviceOrientationEvent" in window)) return;
+  tilt.on = true;
+  window.addEventListener("deviceorientation", (e) => {
+    if (e.beta == null || e.gamma == null) return;
+    const raw = tiltFromSensor(e.beta, e.gamma, screenAngle());
+    if (raw != null) tilt.rot = snapTilt(raw, tilt.rot);
+  });
+}
+async function askTilt() {
+  // iPhone and iPad ask first (must run straight from the tap on Start camera)
+  try {
+    if (typeof DeviceOrientationEvent?.requestPermission === "function") {
+      if ((await DeviceOrientationEvent.requestPermission()) !== "granted") return;
+    }
+  } catch { return; }
+  watchTilt();
+}
+
+function phoneFramer(ow, oh) {
+  const canvas = "OffscreenCanvas" in window ? new OffscreenCanvas(ow, oh) : Object.assign(document.createElement("canvas"), { width: ow, height: oh });
+  const ctx = canvas.getContext("2d");
+  return {
+    canvas, width: ow, height: oh,
+    draw(src, sw, sh, rot = tilt.rot) {
+      if (!sw || !sh) return false;
+      const turned = rot % 180 !== 0;
+      const rw = turned ? sh : sw, rh = turned ? sw : sh;
+      const k = Math.max(ow / rw, oh / rh);                          // fill the frame, crop the overflow (centred)
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, ow, oh);
+      ctx.translate(ow / 2, oh / 2);
+      ctx.rotate((rot * Math.PI) / 180);
+      ctx.scale(k, k);
+      ctx.drawImage(src, -sw / 2, -sh / 2, sw, sh);
+      return true;
+    },
+  };
+}
+
 // Camera frames as VideoFrames, one at a time: the newest frame when the reader asks for one.
 async function cameraFrames(track) {
   if ("MediaStreamTrackProcessor" in window) {
@@ -152,8 +233,16 @@ async function startBrowser() {
   if (!window.isSecureContext || !navigator.mediaDevices) {
     throw new Error("The browser only allows the webcam on https:// or localhost. Open this page through the SSH tunnel or the https link.");
   }
+  if (touch) await askTilt();                                        // first: it needs the tap's permission
   let [w, h] = state.settings.resolution === "1080p" ? [1920, 1080] : [1280, 720];
-  if (touch && matchMedia("(orientation: portrait)").matches) [w, h] = [h, w];   // phone held upright
+  if (touch) {
+    // phones: ask for a 4:3 camera; the framer sends a fixed 3:4 portrait picture whichever way it's held
+    [w, h] = state.settings.resolution === "1080p" ? [1920, 1440] : [1280, 960];
+    if (matchMedia("(orientation: portrait)").matches) [w, h] = [h, w];
+    bs.framer = phoneFramer(...(PORTRAIT[state.settings.resolution] || PORTRAIT["720p"]));
+  } else {
+    bs.framer = null;
+  }
   const cam = localStorage.bcam ? { deviceId: { ideal: localStorage.bcam } } : touch ? { facingMode: "user" } : {};
   bs.stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
@@ -162,9 +251,9 @@ async function startBrowser() {
   listBrowserCams();
   if (hasWebCodecs()) {
     try { await startH264(); return; }
-    catch (e) { console.warn("H.264 mode unavailable, falling back to JPEG:", e); bs.ws?.close(); }
+    catch (e) { console.warn("Fast stream unavailable, using compatible mode:", e); bs.ws?.close(); }
   }
-  await startJpeg(w, h);
+  await startJpeg(bs.framer ? bs.framer.width : w, bs.framer ? bs.framer.height : h);
 }
 
 /* H.264 both ways (WebCodecs, hardware encode/decode): about a tenth of the bandwidth of JPEG frames */
@@ -181,20 +270,22 @@ async function pickEncoderConfig(width, height, framerate, bitrate) {
 async function startH264() {
   const track = bs.stream.getVideoTracks()[0];
   const st = track.getSettings();
-  const width = st.width & ~1, height = st.height & ~1;
+  const fr = bs.framer;
+  const width = (fr ? fr.width : st.width) & ~1, height = (fr ? fr.height : st.height) & ~1;
   const fps = state.settings.fps;
   const bitrate = Math.round(state.settings.stream_bitrate_mbps * 1e6);
   const cfg = await pickEncoderConfig(width, height, fps, bitrate);
   if (!cfg) throw new Error("No H.264 encoder in this browser");
+  const startRate = Math.min(bitrate, 6_000_000);     // start moderate, climb while the link is clear
 
   const out = $("#out");
   const outCtx = out.getContext("2d");
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/h264`);
   ws.binaryType = "arraybuffer";
   bs.ws = ws;
-  bs.sendId = bs.recvId = 0; bs.sent.clear(); bs.mode = "H.264";
+  bs.sendId = bs.recvId = 0; bs.sent.clear(); bs.rttLog = []; bs.mode = "H.264";
   bs.diag = newDiag();
-  bs.bitrate = bitrate;
+  bs.bitrate = startRate;
   let needKey = true, decReady = false;
 
   const encoder = new VideoEncoder({
@@ -210,7 +301,7 @@ async function startH264() {
     },
     error: (e) => showError("Video encoder: " + e.message),
   });
-  encoder.configure(cfg);
+  encoder.configure({ ...cfg, bitrate: startRate });
 
   const makeDecoder = () => {
     const d = new VideoDecoder({
@@ -235,6 +326,7 @@ async function startH264() {
       try {
         const m = JSON.parse(e.data);
         if (m.t === "kf") needKey = true;
+        if (m.t === "q") bs.qnote = m.note || "";
         if (m.t === "end") endSession(m.reason, m.web_url);
       } catch { /* ignore */ }
       return;
@@ -242,7 +334,7 @@ async function startH264() {
     const dv = new DataView(e.data);
     const key = dv.getUint8(1) === 1, id = dv.getUint32(2, true);
     const t = bs.sent.get(id);
-    if (t) { bs.rtt = performance.now() - t; bs.rtts.push(bs.rtt); if (bs.rtts.length > 90) bs.rtts.shift(); }
+    if (t) { bs.rtt = performance.now() - t; bs.rtts.push(bs.rtt); if (bs.rtts.length > 90) bs.rtts.shift(); noteRtt(bs.rtt); }
     for (const k of bs.sent.keys()) if (k <= id) bs.sent.delete(k);
     bs.recvId = Math.max(bs.recvId, id);
     bs.diag.rx++;
@@ -269,10 +361,13 @@ async function startH264() {
   let clean = 0, lastChange = 0;
   bs.abr = setInterval(() => {
     const d = bs.diag, now = performance.now();
-    const congested = d.dropSock > d.abrDrops || d.peakBuf > budget() * 0.5;
+    const net = netDelay();
+    if (ws.readyState === 1) ws.send(JSON.stringify({ t: "net", q: Math.round(net.queue), base: Math.round(net.base) }));
+    d.queue = Math.round(net.queue);
+    const congested = d.dropSock > d.abrDrops || d.peakBuf > budget() * 0.5 || net.queue > 150;
     d.abrDrops = d.dropSock;
     d.peakBuf = 0;
-    clean = congested ? 0 : clean + 1;
+    clean = congested ? 0 : (net.queue < 60 ? clean + 1 : 0);
     let next = bs.bitrate;
     if (congested && now - lastChange > 1500) next = Math.max(800_000, Math.round(bs.bitrate * 0.7));
     else if (clean >= 3 && bs.bitrate < bitrate) next = Math.min(bitrate, Math.round(bs.bitrate * 1.15));
@@ -292,11 +387,26 @@ async function startH264() {
       // Drop before encoding (never after): keeps the H.264 stream valid while the link catches up.
       if (encoder.encodeQueueSize > 1) { bs.diag.dropEnc++; frame.close(); continue; }
       if (ws.bufferedAmount > budget() || ws.readyState !== 1) { bs.diag.dropSock++; frame.close(); continue; }
+      // Window: while the oldest frame still on its way is too old, the link is queueing; sending
+      // more would only make the delay grow. Skip this camera frame (the bitrate is cut meanwhile).
+      const oldest = bs.sent.size ? bs.sent.values().next().value : 0;
+      if (oldest) {
+        const age = performance.now() - oldest;
+        if (age > 3000) { bs.sent.clear(); needKey = true; }             // lost frames: start afresh
+        else if (age > Math.max(450, netDelay().base + 300)) { bs.diag.dropWin++; frame.close(); continue; }
+      }
       const id = ++bs.sendId;
       bs.sent.set(id, performance.now());
-      const vf = new VideoFrame(frame, { timestamp: id });
-      frame.close();
-      encoder.encode(vf, { keyFrame: needKey || id % (fps * 2) === 0 });
+      let vf;
+      if (fr) {   // phones: the upright 3:4 picture
+        fr.draw(frame, frame.displayWidth, frame.displayHeight);
+        frame.close();
+        vf = new VideoFrame(fr.canvas, { timestamp: id });
+      } else {
+        vf = new VideoFrame(frame, { timestamp: id });
+        frame.close();
+      }
+      encoder.encode(vf, { keyFrame: needKey || id % (fps * 60) === 0 });   // keyframes only when needed
       needKey = false;
       vf.close();
       bs.diag.sent++;
@@ -306,14 +416,14 @@ async function startH264() {
 
 /* ---- stream diagnostics: where frames go (sent to the server with the page heartbeat) ---- */
 function newDiag() {
-  return { t: performance.now(), cam: 0, sent: 0, dropEnc: 0, dropSock: 0, rx: 0, shown: 0, decErr: 0, peakBuf: 0, abrDrops: 0 };
+  return { t: performance.now(), cam: 0, sent: 0, dropEnc: 0, dropSock: 0, dropWin: 0, rx: 0, shown: 0, decErr: 0, peakBuf: 0, abrDrops: 0, queue: 0 };
 }
 function takeDiag() {
   const d = bs.diag;
   if (!d || !bs.running) return null;
   const sec = Math.max(0.5, (performance.now() - d.t) / 1000), r = (n) => Math.round((n / sec) * 10) / 10;
   const out = { mode: bs.mode, cam_fps: r(d.cam), sent_fps: r(d.sent), shown_fps: r(d.shown), rx_fps: r(d.rx),
-    drop_enc: d.dropEnc, drop_sock: d.dropSock, dec_err: d.decErr, rtt_ms: Math.round(bs.rtt), kbps: Math.round((bs.bitrate || 0) / 1000),
+    drop_enc: d.dropEnc, drop_sock: d.dropSock, drop_win: d.dropWin, queue_ms: d.queue, dec_err: d.decErr, rtt_ms: Math.round(bs.rtt), kbps: Math.round((bs.bitrate || 0) / 1000),
     size: bs.shape ? bs.shape.join("x") : "", hidden: document.hidden, touch };
   bs.diag = Object.assign(newDiag(), { abrDrops: 0 });
   return out;
@@ -412,7 +522,13 @@ async function pump() {
   }
   bs.busy = true;
   try {
-    bs.capCtx.drawImage($("#cam"), 0, 0, bs.cap.width, bs.cap.height);
+    const cam = $("#cam");
+    if (bs.framer) {   // phones: the upright 3:4 picture
+      bs.framer.draw(cam, cam.videoWidth, cam.videoHeight);
+      bs.capCtx.drawImage(bs.framer.canvas, 0, 0);
+    } else {
+      bs.capCtx.drawImage(cam, 0, 0, bs.cap.width, bs.cap.height);
+    }
     const blob = await new Promise((r) => bs.cap.toBlob(r, "image/jpeg", parseInt($("#send-q").value, 10) / 100));
     if (!blob || !bs.running) return;
     const id = ++bs.sendId;
@@ -428,6 +544,7 @@ async function pump() {
 
 function stopBrowser() {
   bs.running = false;
+  bs.qnote = "";
   clearInterval(bs.timer);
   clearInterval(bs.abr);
   const r = bs.reader?.cancel();
@@ -544,8 +661,8 @@ function renderStats(s) {
   $("#m-swap").textContent = `${s.swap_ms ?? 0} ms`;
   $("#m-enh").textContent = `${s.enhance_ms ?? 0} ms`;
   const facts = me?.hosted ? [s.output && `output ${s.output}`].filter(Boolean)
-    : [`faces ${s.faces ?? 0}`, bs.running && bs.mode && `stream ${bs.mode}${s.encoder ? " · " + s.encoder : ""}`, source() === "server" && s.camera && `camera ${s.camera}`, s.output && `output ${s.output}`,
-      s.swap_provider && s.swap_provider.replace("ExecutionProvider", ""), source() === "server" && s.vcam && `virtual cam: ${s.vcam}`].filter(Boolean);
+    : [bs.running && bs.qnote, `faces ${s.faces ?? 0}`, bs.running && bs.mode && `stream ${bs.mode === "H.264" ? "fast" : "compatible"}`, source() === "server" && s.camera && `camera ${s.camera}`, s.output && `output ${s.output}`,
+      source() === "server" && s.vcam && `virtual cam: ${s.vcam}`].filter(Boolean);
   $("#facts").textContent = facts.join("  ·  ");
   if (s.error) showError(s.error);
   if (me?.hosted && s.remaining !== undefined) {
@@ -653,8 +770,8 @@ $("#scan").addEventListener("click", scanCameras);
 const BEST_QUALITY = {
   mask_mode: "face", face_mask_expand: 0.08, chin_extend: 0.04, swap_zoom: 0.9, swap_passes: 1, mask_blur: 0.3,
   mask_top: 0, mask_bottom: 0, mask_left: 0, mask_right: 0, mouth_mask: false, mouth_keep: "inner", mouth_size: 1.0,
-  edge_detail: 0.4, color_match: 0, enhancer: "gfpgan_1.4", enhancer_blend: 0.5, skin_texture: 0.7, smoothing: 0.5,
-  det_thresh: 0.5, track_thresh: 0.3, hold_ms: 600,
+  edge_detail: 0.4, color_match: 0, enhancer: "clarity", enhancer_blend: 0.5, skin_texture: 0.7, smoothing: 0.5,
+  det_thresh: 0.5, track_thresh: 0.3, hold_ms: 600, eyes_keep: 1.0,
 };
 $("#preset-best").addEventListener("click", async () => {
   state.settings = await post("/api/settings", BEST_QUALITY);
@@ -741,7 +858,7 @@ async function streamLost() {
     } catch { /* unreachable */ }
     await new Promise((ok) => setTimeout(ok, 1500));
   }
-  showError("This GPU stopped answering. Moving you to another one…");
+  showError("The studio connection dropped. Reconnecting you…");
   location.href = `${gpuPool.launcher.replace(/\/$/, "")}/?reconnect=1&exclude=${encodeURIComponent(gpuPool.node || "")}`;
 }
 if (qp.has("autostart")) {

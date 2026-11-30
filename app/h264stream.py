@@ -26,6 +26,9 @@ import numpy as np
 HEADER = struct.Struct("<BBI")
 
 
+WARMUP_S = 6.0      # the frame-rate guard ignores the first seconds of a stream
+
+
 def open_encoder(width, height, fps, bitrate):
     errors = []
     for name in ("h264_nvenc", "libx264"):
@@ -36,7 +39,9 @@ def open_encoder(width, height, fps, bitrate):
             c.time_base = Fraction(1, 1000)
             c.framerate = Fraction(fps, 1)
             c.bit_rate = bitrate
-            c.gop_size = fps * 2
+            # keyframes only when needed (start, decoder error, a new OBS viewer, new bitrate): the
+            # link is TCP and loses nothing, and a periodic keyframe is a burst that adds delay
+            c.gop_size = fps * 60
             c.max_b_frames = 0
             if name == "h264_nvenc":
                 c.options = {"preset": "p2", "tune": "ull", "zerolatency": "1", "rc": "cbr",
@@ -69,6 +74,10 @@ class H264Session:
         self.encoder = None
         self.encoder_name = ""
         self.t0 = time.perf_counter()
+        self.n_in = self.n_out = 0           # frames decoded / processed since the last guard check
+        self.viewers = []                    # OBS browser sources watching this stream (add_viewer)
+        self.net = None                      # bitrate of the returned video, steered by the page (NetRate)
+        self.enc_rate = 0                    # the bitrate the current encoder was opened with
         # Several frames of this stream are processed at once: the GPU work of one overlaps the
         # CPU work of the next, so the frame rate is no longer capped at 1 / (time per frame).
         # measured, 1 stream 720p + GFPGAN: 1 worker 16 fps, 2 -> 28, 3 -> 38, 4 -> 47 fps
@@ -92,6 +101,13 @@ class H264Session:
             return
         if msg.get("t") == "kf":
             self.force_key = True
+        elif msg.get("t") == "net" and self.net is not None:
+            try:
+                q = float(msg.get("q", 0))
+            except (TypeError, ValueError):
+                return
+            if self.net.report(q):
+                print(f"[net] return video {self.net.rate / 1e6:.1f} Mbit/s (queue {q:.0f} ms)", flush=True)
 
     def close(self):
         self.stop.set()
@@ -106,6 +122,27 @@ class H264Session:
 
     def _text(self, obj):
         asyncio.run_coroutine_threadsafe(self.send_text(json.dumps(obj)), self.loop)
+
+    # ---------- frame-rate guard (app/fpsguard.py) ----------
+    def _guard_tick(self):
+        now = time.perf_counter()
+        last = getattr(self, "_guard_t", None)
+        if last is None:
+            self._guard_t = now
+            return
+        if now - last < 1.0:
+            return
+        dt, n_in, n_out = now - last, self.n_in, self.n_out
+        self._guard_t, self.n_in, self.n_out = now, 0, 0
+        if now - self.t0 < WARMUP_S:     # models and engines still loading: not a slow GPU
+            return
+        s = (self.track.space or self.engine.space).s
+        g = self.track.guard
+        same = lambda a, b: self.engine.quality(s, a) == self.engine.quality(s, b)  # noqa: E731
+        if g.update(n_in / dt, n_out / dt, s.fps, same):
+            note = "" if g.level == 0 else "Quality lowered automatically to keep the frame rate"
+            print(f"[fps guard] level {g.level}: in {n_in / dt:.1f} fps, out {n_out / dt:.1f} fps, target {s.fps}", flush=True)
+            self._text({"t": "q", "level": g.level, "note": note})
 
     # ---------- stage 1: decode ----------
     def _decode_loop(self):
@@ -135,6 +172,8 @@ class H264Session:
                 with self.dec_cond:
                     self.decoded = (fid, bgr)       # older undecoded-but-unprocessed frames are dropped
                     self.dec_cond.notify()
+                self.n_in += 1
+                self._guard_tick()
 
     # ---------- stage 2: GPU swap ----------
     def _process_loop(self):
@@ -155,6 +194,7 @@ class H264Session:
                     self.last_processed_id = fid
                     self.processed = (fid, out)
                     self.enc_cond.notify()
+                    self.n_out += 1
 
     # ---------- stage 3: encode and send ----------
     def _encode_loop(self):
@@ -175,9 +215,17 @@ class H264Session:
     def _encode_send(self, fid, bgr):
         h, w = bgr.shape[:2]
         s = (self.track.space or self.engine.space).s
-        if self.encoder is None or (self.encoder.width, self.encoder.height) != (w, h):
-            bitrate = int(s.stream_bitrate_mbps * 1_000_000)
-            self.encoder, self.encoder_name = open_encoder(w, h, s.fps, bitrate)
+        ceiling = int(s.stream_bitrate_mbps * 1_000_000)
+        if self.net is None:
+            from .fpsguard import NetRate
+            self.net = NetRate(ceiling)
+        elif ceiling != self.net.ceiling:
+            self.net.set_ceiling(ceiling)
+        if (self.encoder is None or (self.encoder.width, self.encoder.height) != (w, h)
+                or self.enc_rate != self.net.rate):
+            # a new rate needs a new encoder (and a keyframe); NetRate changes it at most every 1.5 s
+            self.encoder, self.encoder_name = open_encoder(w, h, s.fps, self.net.rate)
+            self.enc_rate = self.net.rate
             self.engine.stats["encoder"] = self.encoder_name
             self.force_key = True
         frame = av.VideoFrame.from_ndarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420), format="yuv420p")
@@ -192,3 +240,14 @@ class H264Session:
             payload = HEADER.pack(1, 1 if pkt.is_keyframe else 0, fid) + bytes(pkt)
             fut = asyncio.run_coroutine_threadsafe(self.send_bytes(payload), self.loop)
             fut.result(timeout=5)       # backpressure: never queue more than the socket takes
+            for v in list(self.viewers):
+                v.offer(payload, pkt.is_keyframe)
+
+    def add_viewer(self, viewer):
+        """An OBS viewer gets the same encoded video as the user's page: no extra GPU work."""
+        self.viewers.append(viewer)
+        self.force_key = True           # it can only start decoding at a keyframe
+
+    def remove_viewer(self, viewer):
+        if viewer in self.viewers:
+            self.viewers.remove(viewer)

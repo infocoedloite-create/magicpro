@@ -19,8 +19,10 @@ import numpy as np
 
 from . import batcher, codec, config
 from .blending import draw_label, mouth_mask, swap_mask
-from .landmarks import Landmarks106, face_outline, mouth_polygon
+from .landmarks import Landmarks106, eye_contrast, eye_openness, eye_region, face_outline, mouth_polygon
 from .enhancer import FaceEnhancer
+from .fpsguard import FpsGuard, quality_at
+from .occluder import FaceOccluder
 from .face import FaceDetector, FaceRecognizer, KpsSmoother
 from .library import FaceLibrary
 from .onnx_utils import runtime_info
@@ -54,7 +56,7 @@ class Settings:
     stream_bitrate_mbps: float = 4.0   # H.264 bitrate, both directions (ceiling: the page lowers it on a busy link)
     camera: int = 0
     camera_backend: str = "dshow"      # dshow | msmf | any
-    resolution: str = "1080p"
+    resolution: str = "720p"           # 1080p doubles the data per frame: more delay on most links
     fps: int = 30
     mirror: bool = False
     virtual_cam: bool = True
@@ -70,6 +72,9 @@ class Settings:
     swap_zoom: float = 0.9             # < 1 repaints more chin/jaw around the face (less detail)
     edge_detail: float = 0.4           # real skin texture in the mask edge (no blurry halo); higher
                                        # shows more of the real beard outside the jaw
+    occlusion: bool = True             # hands, phones and objects in front of the face stay real
+    keep_ears: bool = True             # the swap mask stops short of the ears (real ears stay)
+    eyes_keep: float = 1.0             # real eyelids show through when the eyes close (0 = off)
     mouth_keep: str = "inner"          # off | inner (real teeth + tongue) | lips (real lips too)
     # detection / tracking (side views: lower threshold, a few hold frames)
     det_size: int = 640
@@ -92,6 +97,7 @@ class Settings:
     enhancer_blend: float = 0.8
     enhancer_fidelity: float = 0.7
     skin_texture: float = 0.7          # natural pores and micro-contrast after the enhancer (0 = off)
+    sharpness: float = 0.5             # crisp swapped face without the enhancer (unsharp mask, 0 = off)
     # preview / disclosure
     preview_width: int = 960
     preview_quality: int = 80
@@ -138,6 +144,56 @@ def resolve_swapper(name):
     return name, 1, 0.0
 
 
+# The most frames per second a stream is processed at: streams and calls don't gain from more, and
+# every extra frame is GPU time another user's stream could use (MAGIC_MAX_FPS to change it)
+MAX_FPS = int(os.environ.get("MAGIC_MAX_FPS", "30"))
+# Closed eyes: the swap model paints the swapped face's eyes open even when the real ones close.
+# Measure each eye's openness against this person's own open level and, as it closes, show the
+# real eyelids (blend starts at EYE_FROM closed and is full at EYE_FULL). The open level starts at
+# a typical open eye (EYE_OPEN, lid gap / eye width) and only rises with what this person shows, so
+# a stream that starts with the eyes half shut still gets them right.
+EYE_FROM, EYE_FULL, EYE_OPEN = 0.3, 0.6, 0.26
+# The 106-point lids stay apart on a closed eye (user frames 2026-11-30: lid gap 0.15-0.26 with the
+# eyes shut, read as 0-42 % closed), so how the real eye LOOKS decides too: eye_contrast() against
+# this person's own open-eye contrast (starts at EYE_C_OPEN, rises with what the stream shows, sinks
+# back slowly). Below EYE_C_FROM of it the real eyelids start to show, below EYE_C_FULL they are
+# complete. Measured: open 0.84-1.24, closed 0.22-0.38, nearly closed 0.37-0.60. A narrow but open
+# eye still shows its iris (high contrast), so it never counts as closing.
+EYE_C_OPEN, EYE_C_FROM, EYE_C_FULL = 0.8, 0.75, 0.45
+
+
+def closed_eyes(track, face_i, pts, amount=1.0, frame=None):
+    """-> keep regions [(polygon, sigma, strength)] for the eyes that are closing.
+    frame: the real camera frame (before the swap) for the eye-appearance check."""
+    keeps = []
+    for side, ratio in enumerate(eye_openness(pts)):
+        key = (face_i, side)
+        base = track.eye_open.get(key, EYE_OPEN)
+        if ratio > base:
+            base = min(base * 0.8 + ratio * 0.2, 0.5)                       # wider eyes than usual: learn
+        track.eye_open[key] = base
+        closed = 1.0 - ratio / max(base, 1e-3)
+        want = float(np.clip((closed - EYE_FROM) / (EYE_FULL - EYE_FROM), 0.0, 1.0))
+        c = eye_contrast(frame, pts, side) if frame is not None else None
+        if c is not None:
+            cb = track.eye_contrast.get(key, EYE_C_OPEN)
+            if c > cb:
+                cb = min(cb + (c - cb) * 0.2, 1.4)                          # this person's open eye: learn
+            else:
+                cb = max(cb - (cb - c) * 0.001, EYE_C_OPEN * 0.75)          # lighting changed: very slowly
+            track.eye_contrast[key] = cb
+            looks = float(np.clip((EYE_C_FROM - c / cb) / (EYE_C_FROM - EYE_C_FULL), 0.0, 1.0))
+            want = max(want, looks)
+        want *= min(1.0, amount)
+        prev = track.eye_keep.get(key, 0.0)
+        strength = prev + (want - prev) * (0.7 if want > prev else 0.5)     # fast for a blink, no flicker
+        track.eye_keep[key] = strength
+        if strength > 0.02:
+            poly, sigma = eye_region(pts, side)
+            keeps.append((poly, sigma, strength))
+    return keeps
+
+
 FULL_DETECT_EVERY = 5      # full-frame detection every N frames; in between, only around the last face
 
 
@@ -153,6 +209,10 @@ class TrackState:
         self.outlines = []
         self.lock = threading.Lock()
         self.space = space            # the user's settings + library (None = the local one)
+        self.guard = FpsGuard()       # lowers this stream's cost when it can't keep its frame rate
+        self.eye_open = {}            # (face index, side) -> this person's usual open-eye ratio
+        self.eye_keep = {}            # (face index, side) -> current keep strength (smoothed)
+        self.eye_contrast = {}        # (face index, side) -> this person's usual open-eye contrast
 
     def tracking(self, now, window=1.0):
         return bool(self.last_faces) and now - self.last_seen < window
@@ -271,8 +331,8 @@ class Space:
                 setattr(self.s, k, v)
                 changed.add(k)
         if self.s.resolution not in RESOLUTIONS:
-            self.s.resolution = "1080p"
-        self.s.fps = int(np.clip(self.s.fps, 15, 60))
+            self.s.resolution = "720p"
+        self.s.fps = int(np.clip(self.s.fps, 15, MAX_FPS))
         return changed
 
     def save(self):
@@ -419,6 +479,15 @@ class Engine:
             return self._lm or None
 
     @property
+    def occluder(self):
+        """Visible-face model (app/occluder.py); None if models/occluder/faceocc.onnx is missing."""
+        with self._lock:
+            if getattr(self, "_occ", None) is None:
+                path = config.MODELS / "occluder" / "faceocc.onnx"
+                self._occ = FaceOccluder(path) if path.exists() else False
+            return self._occ or None
+
+    @property
     def recognizer(self):
         with self._lock:
             if self._rec is None:
@@ -544,6 +613,12 @@ class Engine:
                 self._fps_t, self._fps_n = now, 0
         return out
 
+    def quality(self, s, level):
+        """The (swap model, pixel boost, enhancer on) a stream runs at a guard level (app/fpsguard.py)."""
+        model_id, boost, _ = resolve_swapper(s.swapper)
+        have_fp16 = (config.SWAPPERS / "inswapper_128_fp16.onnx").exists()
+        return quality_at(model_id, boost, bool(s.enhancer), level, have_fp16)
+
     def active_streams(self):
         return self.browser_clients + (1 if self.running else 0)
 
@@ -583,6 +658,7 @@ class Engine:
 
         emb = space.library.embedding(s.source_ids) if s.swap_enabled else None
         model_id, boost, preset_color = resolve_swapper(s.swapper)
+        model_id, boost, use_enh = self.quality(s, track.guard.level)
         swapper = self._get(self._swappers, config.SWAPPERS, FaceSwapper, model_id) if emb is not None else None
         if swapper is None:
             self.stats.update(faces=0, detect_ms=0.0, swap_ms=0.0, enhance_ms=0.0)
@@ -622,9 +698,16 @@ class Engine:
                         sm[52:72] = pts[52:72]              # lips never smoothed: lip sync stays exact
                         pts = sm.astype(np.float32)
                     all_pts.append(pts)
-                    outlines.append(face_outline(pts, expand=s.face_mask_expand, chin=s.chin_extend))
-                    mouths.append(mouth_polygon(pts, mouth_mode, s.mouth_size) if mouth_mode != "off" else None)
+                    outlines.append(face_outline(pts, expand=s.face_mask_expand, chin=s.chin_extend, ears=s.keep_ears))
+                    keeps = [mouth_polygon(pts, mouth_mode, s.mouth_size)] if mouth_mode != "off" else []
+                    if s.eyes_keep > 0:
+                        keeps += closed_eyes(track, i, pts, s.eyes_keep, frame)
+                    mouths.append(keeps or None)
                 track.outlines = all_pts
+
+        # what covers each face right now (hands, phone), measured on the real frame before swapping
+        occ = self.occluder if s.occlusion else None
+        visibles = [occ.visible(frame, f.kps) for f in faces] if occ is not None else [None] * len(faces)
 
         latent = swapper.latent(emb)
         size = swapper.output_size(boost)
@@ -632,17 +715,19 @@ class Engine:
                          s.mask_left, round(s.mouth_size, 2) if s.mouth_mask else 0.0)
         keep = (1.0 - mouth_mask(size, round(s.mouth_size, 2))) if s.mouth_mask else None
         color = max(s.color_match, preset_color)
-        for f, o, mp in zip(faces, outlines, mouths):
-            swapper.swap_into(frame, f.kps, latent, mask, color, boost, outline=o,
+        for f, o, mp, vis in zip(faces, outlines, mouths, visibles):
+            swapper.swap_into(frame, f.kps, latent, mask, color, boost, outline=o, visible=vis,
                               outline_blur=s.mask_blur, keep=keep, zoom=s.swap_zoom,
-                              keep_poly=mp, edge_detail=s.edge_detail, passes=max(1, min(3, s.swap_passes)))
+                              keep_poly=mp, edge_detail=s.edge_detail, passes=max(1, min(3, s.swap_passes)),
+                              sharpness=0.0 if use_enh else max(0.0, min(1.5, s.sharpness)))
         t2 = time.perf_counter()
 
-        enhancer = self._get(self._enhancers, config.ENHANCERS, FaceEnhancer, s.enhancer)
+        enhancer = self._get(self._enhancers, config.ENHANCERS, FaceEnhancer, s.enhancer) if use_enh else None
         if enhancer is not None and faces:
-            for f, o in zip(faces, outlines):
+            for f, o, mp, vis in zip(faces, outlines, mouths, visibles):
+                eyes = [k for k in (mp or []) if len(k) > 2]      # only the eyelids: the mouth may be enhanced
                 enhancer.enhance_into(frame, f.kps, s.enhancer_blend, s.mask_blur, s.enhancer_fidelity, outline=o,
-                                      texture=max(0.0, min(1.0, s.skin_texture)))
+                                      texture=max(0.0, min(1.0, s.skin_texture)), keeps=eyes or None, visible=vis)
         t3 = time.perf_counter()
 
         if s.disclosure_label:

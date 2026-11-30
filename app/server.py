@@ -16,9 +16,8 @@ from contextlib import asynccontextmanager
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 
-from . import auth, config, gpucontrol
+from . import auth, branding, config, gpucontrol
 from .pipeline import Engine, TrackState, list_models, list_swappers
 
 engine = Engine()
@@ -33,7 +32,30 @@ async def lifespan(_app):
 
 app = FastAPI(title="Magic Pro Live Face Swap", lifespan=lifespan)
 gpucontrol.attach(app, engine)   # GPU on/off: heartbeats, status, Stop GPU now
-app.mount("/static", StaticFiles(directory=config.STATIC), name="static")
+_STATIC_TEXT = {".js": "js", ".css": "css", ".html": "html"}
+_static_cache = {}
+
+
+def _studio_file(path):
+    """Script, style and page files go out without developer comments (cached until the file changes)."""
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _static_cache:
+        text = path.read_text(encoding="utf-8")
+        _static_cache[key] = branding.strip_comments(text, _STATIC_TEXT[path.suffix])
+    return _static_cache[key]
+
+
+@app.get("/static/{name:path}")
+def static_file(name: str):
+    root = config.STATIC.resolve()
+    path = (root / name).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(404, "Not found")
+    if path.suffix in _STATIC_TEXT:
+        media = {".js": "text/javascript", ".css": "text/css", ".html": "text/html"}[path.suffix]
+        return Response(_studio_file(path), media_type=f"{media}; charset=utf-8")
+    return FileResponse(path)
 
 NO_CACHE = {"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"}
 OPEN_PATHS = ("/session", "/healthz", "/static/", "/favicon")
@@ -115,7 +137,7 @@ def session(t: str = ""):
 
 @app.get("/")
 def index():
-    return FileResponse(config.STATIC / "index.html", headers=NO_CACHE)
+    return HTMLResponse(_studio_file(config.STATIC / "index.html"), headers=NO_CACHE)
 
 
 @app.get("/api/me")
@@ -131,10 +153,12 @@ def me(request: Request):
 def state(request: Request):
     sp = space_of(request)
     sp.pick_default_models()
+    swaps, enhs = list_swappers(), list_models(config.ENHANCERS)
     return {
-        "settings": engine.settings_dict(sp),
-        "swappers": list_swappers(),
-        "enhancers": list_models(config.ENHANCERS),
+        # neutral names and ids only: which models and engines run stays on the server (app/branding.py)
+        "settings": branding.public_settings(engine.settings_dict(sp), swaps, enhs),
+        "swappers": branding.swappers(swaps)[0],
+        "enhancers": branding.enhancers(enhs)[0],
         "library": sp.library.items(),
         "running": engine.running,
         "stats": stats(request),
@@ -146,7 +170,7 @@ def state(request: Request):
 
 @app.get("/api/stats")
 def stats(request: Request):
-    s = engine.cluster_stats()
+    s = branding.public_stats(engine.cluster_stats())
     c = request.state.claims
     if c:   # a hosted user sees performance numbers, not how many others are online
         s = {k: v for k, v in s.items() if k not in ("browser_clients", "workers", "camera", "vcam", "running")}
@@ -161,7 +185,9 @@ def settings(request: Request, patch: dict = Body(...)):
         # the AI label stays on for hosted users (terms of use); server-camera options don't apply
         patch = {k: v for k, v in patch.items()
                  if k not in ("input_source", "camera", "camera_backend", "virtual_cam", "disclosure_label")}
-    return engine.update(patch, space_of(request))
+    swaps, enhs = list_swappers(), list_models(config.ENHANCERS)
+    out = engine.update(branding.internal_patch(patch, swaps, enhs), space_of(request))
+    return branding.public_settings(out, swaps, enhs)
 
 
 @app.post("/api/start")
@@ -299,6 +325,86 @@ async def stream(ws: WebSocket):
             engine.stats.update(status="idle", fps=0.0)
 
 
+LIVE = {}   # session id -> H264Session, for OBS viewers (/ws/view)
+
+
+def view_token(sid, exp):
+    """The website signs OBS viewer access to one session: hex hmac_sha256(secret, "view|sid|exp")."""
+    return hmac.new(auth.SECRET.encode(), f"view|{sid}|{exp}".encode(), hashlib.sha256).hexdigest()
+
+
+class Viewer:
+    """One OBS browser source. A slow viewer skips frames until the next keyframe and never holds
+    up the user's own stream."""
+
+    def __init__(self, loop):
+        self.loop, self.q, self.need_key = loop, asyncio.Queue(maxsize=45), True
+
+    def offer(self, payload, key):        # called from the encoder thread
+        self.loop.call_soon_threadsafe(self._put, payload, key)
+
+    def _put(self, payload, key):
+        if self.need_key and not key:
+            return
+        if self.q.full():
+            while not self.q.empty():
+                self.q.get_nowait()
+            self.need_key = not key
+            if not key:
+                return
+        self.need_key = False
+        self.q.put_nowait(payload)
+
+
+@app.websocket("/ws/view")
+async def view_stream(ws: WebSocket, sid: str = "", exp: str = "", t: str = ""):
+    """OBS browser source: watch one session's swapped video, with a token from the website."""
+    try:
+        ok = HOSTED and float(exp) > time.time() and hmac.compare_digest(view_token(sid, exp), t)
+    except ValueError:
+        ok = False
+    if not ok:
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    for _ in range(30):                   # the studio may still be connecting
+        if sid in LIVE:
+            break
+        await ws.send_text(json.dumps({"t": "wait"}))
+        await asyncio.sleep(1.0)
+    session = LIVE.get(sid)
+    if session is None:
+        await ws.close(code=4404)
+        return
+    viewer = Viewer(asyncio.get_running_loop())
+    session.add_viewer(viewer)
+
+    async def pump():
+        while True:
+            await ws.send_bytes(await viewer.q.get())
+
+    sender = asyncio.create_task(pump())
+    try:
+        while LIVE.get(sid) is session and not sender.done():
+            try:
+                msg = await asyncio.wait_for(ws.receive(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
+            if msg["type"] == "websocket.disconnect":
+                break
+            if msg.get("text") and '"kf"' in msg["text"]:
+                session.force_key = True
+    except Exception:  # noqa: BLE001  viewer went away
+        pass
+    finally:
+        sender.cancel()
+        session.remove_viewer(viewer)
+        try:
+            await ws.close(code=4410)     # session over: the page asks the website where to go next
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @app.websocket("/ws/h264")
 async def stream_h264(ws: WebSocket):
     """Browser WebCodecs mode: H.264 in, swapped H.264 out (see app/h264stream.py)."""
@@ -314,6 +420,8 @@ async def stream_h264(ws: WebSocket):
     if claims:
         auth.sessions.open(claims)
     session = H264Session(engine, asyncio.get_running_loop(), ws.send_bytes, ws.send_text, space=space)
+    if claims:
+        LIVE[claims["sid"]] = session
     watcher = asyncio.create_task(end_when_due(ws, claims)) if claims else None
     try:
         while True:
@@ -331,6 +439,8 @@ async def stream_h264(ws: WebSocket):
     finally:
         if watcher:
             watcher.cancel()
+        if claims and LIVE.get(claims["sid"]) is session:
+            del LIVE[claims["sid"]]
         await run_in_threadpool(session.close)
         engine.browser_clients -= 1
         if claims:

@@ -102,7 +102,7 @@ class FaceEnhancer:
         y = (np.clip(y[0].astype(np.float32), -1, 1) + 1.0) * 127.5
         return np.ascontiguousarray(y.transpose(1, 2, 0)[:, :, ::-1])
 
-    def enhance_into(self, frame, kps, blend=0.8, mask_blur=0.3, fidelity=0.7, outline=None, texture=0.0):
+    def enhance_into(self, frame, kps, blend=0.8, mask_blur=0.3, fidelity=0.7, outline=None, texture=0.0, keeps=None, visible=None):
         M = estimate_affine(kps, self.template)
         crop = warp_face(frame, M, self.size)
         out = self._run(crop, fidelity)
@@ -111,4 +111,13 @@ class FaceEnhancer:
         out = add_skin_texture(out, texture)
         # with a face outline, restore only the face (not hair or background around it)
         mask = outline_mask(outline, M, self.size, mask_blur) if outline is not None else box_mask(self.size, mask_blur)
+        if visible is not None:                      # never "restore" a hand or phone into a face
+            from .occluder import visible_in
+            mask = mask * visible_in(visible, M, self.size, outline)
+        if keeps:
+            # real eyelids stay real (the enhancer would reopen them), in the enhanced face's tone:
+            # leaving them out of the mask kept the pre-enhancer colour, a grey-blue oval next to
+            # the warmer enhanced skin
+            from .swapper import eye_keeps_into
+            out = eye_keeps_into(np.ascontiguousarray(out, dtype=np.float32), crop, keeps, M, self.size)
         paste_back(frame, out, M, mask)

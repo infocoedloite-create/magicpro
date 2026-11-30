@@ -16,33 +16,42 @@
     for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.appendChild(td); }
     return tr;
   }
+  let accepted = false, termsVersion = "";
   async function refresh() {
     const me = await call("/api/me");
+    accepted = me.terms_ok; termsVersion = me.terms_version;
     $("#balance").textContent = me.balance;
+    if (me.cph) $("#balance-sub").textContent = `left: ${me.balance_time} of streaming. Credits are used only while your camera is live.`;
     $("#start").disabled = me.balance_s <= 0 || me.blocked;
     const dl = $("#daily-left");
     dl.hidden = !me.daily_left; dl.textContent = me.daily_left ? `Left today: ${me.daily_left} (daily limit).` : "";
     const need = $("#need-hours"); if (need) need.hidden = me.balance_s > 0;
     if (me.sessions.length) $("#sessions").replaceChildren(...me.sessions.map((s) => row([when(s.started), s.used])));
-    if (me.ledger.length) $("#ledger").replaceChildren(...me.ledger.map((l) => row([when(l.t), kinds[l.kind] || l.kind, (l.hours > 0 ? "+" : "") + l.hours])));
+    if (me.ledger.length) $("#ledger").replaceChildren(...me.ledger.map((l) => row([when(l.t), kinds[l.kind] || l.kind, me.cph ? `${l.credits > 0 ? "+" : ""}${l.credits} credits` : (l.hours > 0 ? "+" : "") + l.hours])));
   }
 
-  // ---- Start: wait for a GPU, then go to it ----
+  // ---- Start: wait for the studio, then go to it ----
   let waiting = false, timer = null, exclude = "", reconnecting = false;
   async function tryStart() {
     if (!waiting) return;
     try {
       const r = await call("/api/start", { exclude, reconnect: reconnecting });
       if (r.url) { $("#start-text").textContent = "Opening your studio…"; location.href = r.url; return; }
-      $("#start-text").textContent = r.text || "Starting GPU…";
+      $("#start-text").textContent = r.text || "Starting your studio…";
     } catch (e) { stopWaiting(); show($("#start-error"), e.message); return; }
     timer = setTimeout(tryStart, 3000);
   }
   function stopWaiting() { waiting = false; reconnecting = false; exclude = ""; clearTimeout(timer); $("#start-status").hidden = true; $("#cancel").hidden = true; $("#start").disabled = false; }
-  $("#start").addEventListener("click", () => {
+  $("#start").addEventListener("click", async () => {
+    const acc = $("#accept");
+    if (acc && !acc.checked) { show($("#start-error"), "Tick the box to accept the terms first."); return; }
+    if (acc && !accepted) {
+      try { await call("/api/accept-terms", { version: termsVersion }); accepted = true; }
+      catch (e) { show($("#start-error"), e.message); return; }
+    }
     waiting = true; show($("#start-error"), "");
     $("#start").disabled = true; $("#cancel").hidden = false; $("#start-status").hidden = false;
-    $("#start-text").textContent = "Starting GPU…";
+    $("#start-text").textContent = "Starting your studio…";
     tryStart();
   });
   $("#cancel").addEventListener("click", stopWaiting);
@@ -73,7 +82,7 @@
     finally { b.disabled = false; }
   }));
 
-  // ---- Invite code, or coming back from a GPU that stopped answering ----
+  // ---- Invite code, or coming back after a dropped connection ----
   const qs = new URLSearchParams(location.search);
   const code = qs.get("code");
   if (code) { $("#code").value = code; history.replaceState(null, "", "/app"); }
@@ -81,7 +90,7 @@
     exclude = qs.get("exclude") || ""; reconnecting = true;
     history.replaceState(null, "", "/app");
     $("#start").click();
-    $("#start-text").textContent = "Your GPU stopped answering. Moving you to another one…";
+    $("#start-text").textContent = "The connection dropped. Reconnecting you…";
   }
   $("#redeem").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -90,6 +99,23 @@
       show($("#redeem-msg"), r.message, "good"); $("#code").value = ""; refresh();
     } catch (err) { show($("#redeem-msg"), err.message, "bad"); }
   });
+
+  // ---- OBS Studio link ----
+  async function obs(path, post) {
+    try {
+      const r = post ? await call(path, {}) : await call(path);
+      $("#obs-url").value = r.url;
+    } catch (e) { $("#obs-url").value = ""; $("#obs-url").placeholder = e.message; }
+  }
+  $("#obs-copy").addEventListener("click", async () => {
+    $("#obs-url").select();
+    try { await navigator.clipboard.writeText($("#obs-url").value); $("#obs-copy").textContent = "Copied"; } catch { document.execCommand("copy"); }
+    setTimeout(() => { $("#obs-copy").textContent = "Copy the link"; }, 1500);
+  });
+  $("#obs-new").addEventListener("click", () => {
+    if (confirm("Make a new OBS link? The old link stops working: paste the new one into OBS.")) obs("/api/obs-link/new", true);
+  });
+  obs("/api/obs-link");
 
   refresh().catch(() => {});
 })();

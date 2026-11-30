@@ -11,6 +11,7 @@
   const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k !== null && k !== undefined)); return e; };
   const td = (...kids) => el("td", {}, ...kids.map((k) => (k instanceof Node ? k : String(k ?? ""))));
   const btn = (label, cls, fn) => { const b = el("button", { type: "button", className: `btn ${cls}`, textContent: label }); b.addEventListener("click", () => fn().catch((e) => msg(e.message, "bad"))); return b; };
+  let cph = 0;   // credits for 60 minutes (from Limits); 0 = hours
   const inr = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
   // ---- overview ----
@@ -125,9 +126,13 @@
     const inp = (name, attrs) => Object.assign(el("input", { name, ...attrs }), { value: p[name] ?? "" });
     const name = inp("name", { maxLength: 40, "aria-label": "Name" });
     const hours = inp("hours", { type: "number", step: "0.25", min: "0.25", "aria-label": "Hours" });
+    const cr = el("input", { type: "number", step: "1", min: "1", "aria-label": "Credits", value: cph ? Math.round(Number(p.hours || 0) * cph) : "", disabled: !cph, title: cph ? "" : "Set credits for 60 minutes under Limits" });
+    hours.addEventListener("input", () => { if (cph) cr.value = Math.round(Number(hours.value || 0) * cph); });
+    cr.addEventListener("input", () => { if (cph) hours.value = +(Number(cr.value || 0) / cph).toFixed(4); });
     const price = inp("price_inr", { type: "number", step: "1", min: "1", "aria-label": "Price in rupees" });
     const valid = inp("validity_days", { type: "number", step: "1", min: "1", placeholder: "no expiry", "aria-label": "Use within days" });
     const popular = el("input", { type: "checkbox", checked: !!p.popular, "aria-label": "Popular badge" });
+    const adminOnly = el("input", { type: "checkbox", checked: !!p.admin_only, "aria-label": "Admins only", title: "Only admins see and can buy it (for test purchases)" });
     const enabled = el("input", { type: "checkbox", checked: p.enabled !== false, "aria-label": "On sale" });
     const move = (d) => btn(d < 0 ? "↑" : "↓", "ghost", async () => {
       const ids = packages.map((x) => x.id); const j = i + d;
@@ -138,10 +143,10 @@
     const up = move(-1); up.setAttribute("aria-label", "Move up"); const down = move(1); down.setAttribute("aria-label", "Move down");
     const save = btn(p.id ? "Save" : "Create", "primary", async () => {
       await call("/api/admin/packages", { ...(p.id ? { id: p.id } : {}), name: name.value, hours: hours.value, price_inr: price.value,
-        validity_days: valid.value || null, popular: popular.checked, enabled: enabled.checked });
+        validity_days: valid.value || null, popular: popular.checked, admin_only: adminOnly.checked, enabled: enabled.checked });
       msg(`Package "${name.value}" saved.`); loadPackages();
     });
-    return el("tr", {}, td(el("div", { className: "move" }, up, down)), td(name), td(hours), td(price), td(valid), td(popular), td(enabled), td(save));
+    return el("tr", {}, td(el("div", { className: "move" }, up, down)), td(name), td(hours), td(cr), td(price), td(valid), td(popular), td(adminOnly), td(enabled), td(save));
   }
   $("#pkg-add").addEventListener("click", () => {
     const p = { name: "", hours: 1, price_inr: "", enabled: false };
@@ -153,6 +158,7 @@
   async function loadLimits() {
     const { limits } = await call("/api/admin/limits");
     $("#grace-min").textContent = limits.idle_grace_minutes;
+    cph = Number(limits.credits_per_hour) || 0;
     const f = $("#limits-form");
     for (const [k, v] of Object.entries(limits)) {
       const input = f.elements[k];
@@ -167,6 +173,51 @@
     try { await call("/api/admin/limits", body); msg("Limits saved. GPUs pick up the new idle time at their next check-in."); loadLimits(); }
     catch (err) { msg(err.message, "bad"); }
   });
+
+  // ---- studio links ----
+  const linkMode = () => $("#lk-mode").value;
+  function showLinkFields() {
+    const m = linkMode(), kind = m === "window" ? "window" : "duration";
+    document.querySelectorAll("#link-form [data-for]").forEach((l) => {
+      l.hidden = !(l.dataset.for === kind || (l.dataset.for === "custom" && m === "custom"));
+    });
+  }
+  $("#lk-mode").addEventListener("change", showLinkFields);
+  async function loadLinks() {
+    const { passes } = await call("/api/admin/passes");
+    const states = { unused: "not opened yet", upcoming: "waiting for its start", active: "running", grace: "in grace time", expired: "finished", revoked: "withdrawn" };
+    $("#link-rows").replaceChildren(...passes.map((x) => {
+      const copy = btn("Copy", "ghost", async () => { await navigator.clipboard.writeText(x.link); msg("Link copied."); });
+      const time = x.mode === "window" ? `${x.start_ist} – ${x.end_ist}` : `${x.length} from first use` + (x.used ? ` (ends ${x.end_ist})` : ` · open by ${x.open_by_ist}`);
+      const live = ["unused", "upcoming", "active", "grace"].includes(x.state);
+      return el("tr", {}, td(el("a", { href: x.link, textContent: x.id, target: "_blank", rel: "noopener" })), td(x.label), td(time),
+        td(`${x.grace_min} min`), td(x.price_inr ? `${inr(x.price_inr)} · ${x.paid ? "paid" : "not paid yet"}` : "free"), td(states[x.state] || x.state),
+        td(el("div", { className: "row-actions" }, copy, live ? btn("Withdraw", "danger", async () => {
+          if (!confirm("Withdraw this link? Anyone streaming on it is stopped within about 30 seconds.")) return;
+          await call("/api/admin/pass/revoke", { id: x.id }); msg("Link withdrawn."); loadLinks();
+        }) : null)));
+    }));
+    if (!passes.length) $("#link-rows").replaceChildren(el("tr", {}, el("td", { colSpan: 7, className: "muted", textContent: "No studio links yet." })));
+  }
+  $("#link-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const m = linkMode();
+    const body = { label: $("#lk-label").value, grace_minutes: Number($("#lk-grace").value || 0), price_inr: Number($("#lk-price").value || 0) };
+    if (m === "window") {
+      const from = new Date($("#lk-from").value).getTime(), to = new Date($("#lk-to").value).getTime();
+      if (!from || !to) { msg("Pick both the start and the end time.", "bad"); return; }
+      Object.assign(body, { mode: "window", start: from / 1000, end: to / 1000 });
+    } else {
+      Object.assign(body, { mode: "duration", minutes: m === "custom" ? Number($("#lk-minutes").value) : Number(m), open_within_hours: Number($("#lk-within").value || 7) * 24 });
+    }
+    try {
+      const x = await call("/api/admin/pass", body);
+      const n = $("#lk-new"); n.hidden = false; n.textContent = `New studio link: ${x.link}`;
+      try { await navigator.clipboard.writeText(x.link); n.textContent += " (copied)"; } catch { /* clipboard not allowed */ }
+      loadLinks(); loadAudit();
+    } catch (err) { msg(err.message, "bad"); }
+  });
+  showLinkFields();
 
   // ---- invites and payments ----
   async function loadInvites() {
@@ -365,8 +416,9 @@
   }
   setupTabs();
 
-  const all = [loadOverview, loadUsers, loadPackages, loadLimits, loadInvites, loadPool, loadDesktop, loadInstalls, loadPlans, loadAudit];
-  Promise.all(all.map((f) => f().catch((e) => msg(e.message, "bad"))));
+  const all = [loadOverview, loadUsers, loadPackages, loadLinks, loadInvites, loadPool, loadDesktop, loadInstalls, loadPlans, loadAudit];
+  loadLimits().catch((e) => msg(e.message, "bad"))                   // the credits rate first: packages show credits
+    .finally(() => Promise.all(all.map((f) => f().catch((e) => msg(e.message, "bad")))));
   setInterval(() => { loadOverview().catch(() => {}); loadPool(); }, 15000);
   document.addEventListener("click", (e) => { if (e.target.closest("button")) setTimeout(loadAudit, 400); });
 })();

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{ S.brand }} · OBS</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  canvas { width: 100vw; height: 100vh; object-fit: contain; display: block; }
+  #note { position: fixed; left: 12px; bottom: 10px; font: 14px system-ui, sans-serif; color: #fff; background: rgba(0,0,0,.6); padding: 6px 10px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<canvas id="v" width="1280" height="720"></canvas>
+<div id="note" hidden></div>
+<script>
+// OBS browser source: shows the swapped video of this link's live session, nothing else.
+// Transparent while nobody streams; follows the session to whichever server it is on.
+(() => {
+  const key = {{ key|tojson }};
+  const debug = new URLSearchParams(location.search).has("debug");
+  const canvas = document.getElementById("v"), ctx = canvas.getContext("2d"), note = document.getElementById("note");
+  const say = (t) => { if (debug) { note.hidden = !t; note.textContent = t || ""; } };
+  if (!("VideoDecoder" in window)) { note.hidden = false; note.textContent = "This browser can't decode the video. Update OBS Studio."; return; }
+  let dec = null, ready = false, ts = 0;
+  function newDecoder(ws) {
+    try { dec && dec.state !== "closed" && dec.close(); } catch (e) { /* closed */ }
+    ready = false;
+    dec = new VideoDecoder({
+      output: (f) => {
+        if (canvas.width !== f.displayWidth || canvas.height !== f.displayHeight) { canvas.width = f.displayWidth; canvas.height = f.displayHeight; }
+        ctx.drawImage(f, 0, 0);
+        f.close();
+      },
+      error: () => { newDecoder(ws); if (ws.readyState === 1) ws.send('{"t":"kf"}'); },
+    });
+    dec.configure({ codec: "avc1.640033", optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" });
+  }
+  function clear() { ctx.clearRect(0, 0, canvas.width, canvas.height); }
+  async function where() {
+    try {
+      const r = await fetch(`/api/obs/${encodeURIComponent(key)}/where`, { cache: "no-store" });
+      if (r.status === 404) { say("This OBS link was replaced. Copy the new one from your account."); return null; }
+      return await r.json();
+    } catch (e) { return null; }
+  }
+  async function run() {
+    for (;;) {
+      const w = await where();
+      if (!w || !w.live) { clear(); say("Waiting for the studio to start…"); await new Promise((ok) => setTimeout(ok, 2000)); continue; }
+      say("Connecting…");
+      await new Promise((done) => {
+        const ws = new WebSocket(w.ws);
+        ws.binaryType = "arraybuffer";
+        newDecoder(ws);
+        ws.onmessage = (e) => {
+          if (typeof e.data === "string") return;
+          const dv = new DataView(e.data);
+          const isKey = dv.getUint8(1) === 1;
+          if (!ready && !isKey) return;
+          ready = true;
+          say("");
+          try { dec.decode(new EncodedVideoChunk({ type: isKey ? "key" : "delta", timestamp: (ts += 33333), data: new Uint8Array(e.data, 6) })); }
+          catch (err) { ready = false; if (ws.readyState === 1) ws.send('{"t":"kf"}'); }
+        };
+        ws.onclose = () => { clear(); done(); };
+        ws.onerror = () => {};
+      });
+      await new Promise((ok) => setTimeout(ok, 1000));
+    }
+  }
+  run();
+})();
+</script>
+</body>
+</html>

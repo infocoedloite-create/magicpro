@@ -1,35 +1,66 @@
 {% extends "base.html" %}
-{% block title %}Terms · {{ S.brand }}{% endblock %}
+{% block title %}Terms of service · {{ S.brand }}{% endblock %}
 {% block main %}
 <section class="page"><div class="wrap legal">
-  <p class="draft">Draft for review by a lawyer before launch: the operator's legal name, address, refund rules, liability limits and governing law still need to be decided.</p>
   <h1>Terms of service</h1>
+  <p class="muted">Version {{ terms_version }}. By creating an account, buying {{ "credits" if cph else "hours" }}, opening a studio link or using the studio, you agree to these terms, the <a href="/acceptable-use">acceptable use policy</a>, the <a href="/privacy">privacy policy</a> and the <a href="/refunds">refund policy</a>. If you don't agree, don't use {{ S.brand }}.</p>
 
-  <h2>The service</h2>
-  <p>{{ S.brand }} is an online service that replaces the face in your live webcam video with a face you provide, for live streams, video calls and recordings. You use it in your web browser after signing in with a Google account.</p>
+  <h2>1. Who we are</h2>
+  <p>{{ S.brand }} ("we", "us") is an online service{% if S.operator_name %} operated by {{ S.operator_name }}{% if S.operator_address %}, {{ S.operator_address }}{% endif %}{% endif %}. It replaces the face in your live webcam video with a face you choose, for live streams, video calls and recordings.</p>
 
-  <h2>Your account</h2>
+  <h2>2. Who may use it</h2>
   <ul>
-    <li>You must be at least 18 years old.</li>
-    <li>You are responsible for everything done with your account. Don't share it.</li>
-    <li>You must follow the <a href="/acceptable-use">acceptable use policy</a>. Breaking it can lead to suspension or closure of your account.</li>
+    <li>You must be at least 18 years old and legally able to agree to these terms.</li>
+    <li>You are responsible for everything done through your account or a studio link given to you. Keep them to yourself.</li>
   </ul>
 
-  <h2>Hours and payment</h2>
+  <h2>3. You are fully responsible for what you do</h2>
+  <p><b>{{ S.brand }} is a tool. You alone decide which faces you use, what you record or stream, and where and how you share it, and you alone are responsible for it.</b> In particular, you confirm and accept that:</p>
   <ul>
-    <li>You buy hours in packs. Time is counted only while your camera is streaming to the service, to the second.</li>
-    <li>Bought hours stay on your account while the service runs. Hours from invite codes or given by us are free and have no cash value.</li>
+    <li>you have the legal right to use every face and photo you upload: your own, or with the person's prior written consent;</li>
+    <li>you will not use {{ S.brand }} to impersonate, deceive, defraud, harass, defame or sexually exploit anyone, or for anything the <a href="/acceptable-use">acceptable use policy</a> forbids;</li>
+    <li>you will tell your audience that your video is altered, and you won't remove or hide the "AI face swap" label;</li>
+    <li>you will follow all laws that apply to you and your content, in India and wherever you share it;</li>
+    <li>any claim, complaint, loss, fine or legal action arising from your use of {{ S.brand }} or from content you make with it is your responsibility, not ours.</li>
+  </ul>
+
+  <h2>4. {{ "Credits" if cph else "Hours" }} and payment</h2>
+  <ul>
+    <li>You buy {{ "credits" if cph else "hours" }} in packs{% if cph %} ({{ cph|int }} credits = 60 minutes of streaming){% endif %}. They are used only while your camera is streaming, counted to the second.</li>
+    <li>Bought {{ "credits" if cph else "hours" }} stay on your account while the service runs; they expire only if the package said "use within" a number of days. Free {{ "credits" if cph else "hours" }} (invite codes, studio links, gifts) have no cash value.</li>
     <li>Payments are processed by Razorpay. We don't see or store your card or bank details.</li>
-    <li>Refunds: the rules are still to be decided and will be stated here before launch.</li>
+    <li>All purchases are final. See the <a href="/refunds">cancellation and refund policy</a> for the only exceptions.</li>
   </ul>
 
-  <h2>Your content</h2>
-  <p>You keep the rights to the photos you upload and the video you make. You confirm you have the right to use every face you upload, and you give us the permission we need to process them to run the service for you. You can delete your photos at any time.</p>
+  <h2>5. Your content</h2>
+  <p>You keep the rights to the photos you upload and the video you make, and you are responsible for them. You give us only the permission we need to process them to run the service for you. You can delete your photos at any time. We don't watch, approve or check your content before you use it, and we are not responsible for it.</p>
 
-  <h2>Availability</h2>
-  <p>We work to keep the service available but don't promise it will always be. A session can end if a server fails; when that happens, time stops counting.</p>
+  <h2>6. The service is provided "as is"</h2>
+  <p>To the fullest extent the law allows, {{ S.brand }} is provided "as is" and "as available", without any promise or warranty, express or implied. We don't promise that it will always be available, work without errors, look realistic, keep a particular quality, or suit any purpose. AI output can be wrong, distorted or different from what you expect. A session can end if a server or the connection fails.</p>
 
-  <h2>Changes</h2>
-  <p>We may change these terms. We will tell signed-in users about important changes before they apply.</p>
+  <h2>7. Limitation of liability</h2>
+  <p>To the fullest extent the law allows:</p>
+  <ul>
+    <li>we are not liable for any indirect, incidental, special or consequential loss, or for loss of profit, income, data, reputation or opportunity, however caused;</li>
+    <li>we are not liable for anything you or anyone else does with {{ S.brand }} or with content made with it, including misuse of someone's face, impersonation, fraud, defamation or privacy claims;</li>
+    <li>where the law doesn't allow us to exclude liability, our total liability to you for all claims together is limited to the amount you paid us in the 3 months before the claim arose.</li>
+  </ul>
+  <p>Nothing in these terms limits liability that the law says can't be limited.</p>
+
+  <h2>8. You protect us from claims about your use</h2>
+  <p>You agree to defend, indemnify and hold harmless {{ S.brand }}{% if S.operator_name %} and {{ S.operator_name }}{% endif %}, its owners and staff from any claim, demand, loss, fine, damages or costs (including reasonable legal fees) made by anyone because of your use of the service, content you made or shared, or your breach of these terms, the acceptable use policy or any law.</p>
+
+  <h2>9. Suspension and closure</h2>
+  <p>We may suspend or close an account or withdraw a studio link at any time, without notice, if we believe it breaks these terms, the acceptable use policy or the law, or puts others at risk. Unused {{ "credits" if cph else "hours" }} on an account closed for misuse are not refunded. We may keep records and share them with authorities where the law requires.</p>
+
+  <h2>10. Reports and grievances</h2>
+  <p>To report misuse of your face or other content{% if S.support_email %}, write to <a href="mailto:{{ S.support_email }}">{{ S.support_email }}</a>{% else %}, contact us through the address on this site{% endif %}{% if S.grievance_officer %}. Grievance officer: {{ S.grievance_officer }}{% endif %}. We act on reports within the time the Information Technology Rules, 2021 require.</p>
+
+  <h2>11. Changes and law</h2>
+  <ul>
+    <li>We may change these terms. Using {{ S.brand }} after a change means you accept it; for important changes we ask you to accept again before your next session.</li>
+    <li>These terms are governed by the laws of India. Disputes go to the courts of India{% if S.jurisdiction %}, at {{ S.jurisdiction }}{% endif %}.</li>
+    <li>If a part of these terms can't be enforced, the rest still applies.</li>
+  </ul>
 </div></section>
 {% endblock %}

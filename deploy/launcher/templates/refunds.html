@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Cancellation and refunds · {{ S.brand }}{% endblock %}
+{% block main %}
+<section class="page"><div class="wrap legal">
+  <h1>Cancellation and refund policy</h1>
+
+  <h2>All purchases are final</h2>
+  <p>Once a payment for {{ "credits" if cph else "hours" }} is complete, it can't be cancelled and is not refunded, in full or in part. This includes {{ "credits" if cph else "hours" }} you haven't used yet.</p>
+
+  <h2>Use them in your own time</h2>
+  <p>{{ "Credits" if cph else "Hours" }} you buy stay on your account and you can use them whenever you like: they are used only while your camera is streaming{% if cph %} ({{ cph|int }} credits = 60 minutes){% endif %}. They don't expire, unless the package you bought says "use within" a number of days, which is shown before you pay.</p>
+
+  <h2>When we do return money</h2>
+  <ul>
+    <li><b>Failed payments:</b> if money left your account but the payment failed, your bank or Razorpay returns it automatically, usually within 5 to 7 working days.</li>
+    <li><b>Charged but nothing added:</b> if a payment went through but the {{ "credits" if cph else "hours" }} didn't appear on your account, we add them, or refund that payment if we can't.</li>
+    <li><b>Charged twice:</b> if you were charged more than once for the same purchase, we refund the extra charge.</li>
+  </ul>
+  <p>Refunds in these cases go back to the original payment method.</p>
+
+  <h2>Accounts closed for misuse</h2>
+  <p>If an account is closed for breaking the <a href="/acceptable-use">acceptable use policy</a>, unused {{ "credits" if cph else "hours" }} are not refunded.</p>
+
+  <h2>Contact</h2>
+  <p>{% if S.support_email %}For a payment problem, write to <a href="mailto:{{ S.support_email }}">{{ S.support_email }}</a> with the payment id from your Razorpay receipt.{% else %}For a payment problem, contact us through the address on this site with the payment id from your Razorpay receipt.{% endif %}</p>
+</div></section>
+{% endblock %}

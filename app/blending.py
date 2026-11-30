@@ -61,10 +61,11 @@ def color_match(swapped, original, mask, strength):
     return swapped * (1.0 - strength) + out * strength
 
 
-def paste_back(frame, crop, M, mask, detail=0.0):
+def paste_back(frame, crop, M, mask, detail=0.0, gpu=None):
     """Warp an aligned crop back into `frame` in place, touching only the face ROI.
     detail > 0 keeps the frame's own fine texture (skin, stubble, beard) in the soft transition
-    band of the mask, so the edge doesn't show as a smooth blurry halo around the face."""
+    band of the mask, so the edge doesn't show as a smooth blurry halo around the face.
+    gpu: None = on the GPU when available (app/gpu_paste.py), False = always here on the CPU."""
     h, w = frame.shape[:2]
     s = crop.shape[0]
     IM = cv2.invertAffineTransform(M)
@@ -84,6 +85,12 @@ def paste_back(frame, crop, M, mask, detail=0.0):
     IMr = IM.copy()
     IMr[0, 2] -= x0
     IMr[1, 2] -= y0
+    if gpu is not False:
+        from . import gpu_paste
+        g = gpu_paste.get() if gpu is None else gpu
+        if g is not None:                            # same result on the GPU (app/gpu_paste.py)
+            g.paste(frame, crop, IMr, mask, detail, x0, y0, x1, y1)
+            return
     size = (x1 - x0, y1 - y0)
     # OpenCV primitives throughout (SIMD, multi-threaded): a 1080p face ROI is ~2M values per channel
     warped = cv2.warpAffine(crop.astype(np.float32, copy=False), IMr, size,

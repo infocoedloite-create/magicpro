@@ -7,7 +7,7 @@
     <div class="page-head"><h1>Admin</h1><p class="notice test" id="mode" hidden></p></div>
     <nav class="admin-nav" aria-label="Admin sections">
       <a href="#overview">Overview</a><a href="#users">Users</a><a href="#packages">Packages</a><a href="#limits">Limits</a>
-      <a href="#invites">Invite codes</a><a href="#payments">Payments</a><a href="#gpus">GPUs</a><a href="#desktop">Desktop keys</a><a href="#audit">Audit log</a>
+      <a href="#links">Studio links</a><a href="#invites">Invite codes</a><a href="#payments">Payments</a><a href="#gpus">GPUs</a><a href="#desktop">Desktop keys</a><a href="#audit">Audit log</a>
     </nav>
     <p class="notice" id="msg" role="status" hidden></p>
 
@@ -30,7 +30,7 @@
     <div class="box" id="packages">
       <h2>Packages</h2>
       <p class="small muted">The home page and the Buy screen show enabled packages in this order. Changing a price or hours affects new purchases only; paid orders keep what was bought.</p>
-      <div class="table-scroll"><table><thead><tr><th>Order</th><th>Name</th><th>Hours</th><th>Price (₹)</th><th>Use within (days)</th><th>Popular</th><th>On sale</th><th></th></tr></thead><tbody id="pkg-rows"></tbody></table></div>
+      <div class="table-scroll"><table><thead><tr><th>Order</th><th>Name</th><th>Hours</th><th>Credits</th><th>Price (₹)</th><th>Use within (days)</th><th>Popular</th><th>Admins only</th><th>On sale</th><th></th></tr></thead><tbody id="pkg-rows"></tbody></table></div>
       <div class="actions"><button class="btn" id="pkg-add" type="button">Add a package</button></div>
     </div>
 
@@ -42,11 +42,34 @@
         <label for="l-session">Longest session (hours)<input id="l-session" name="max_session_hours" type="number" min="0.25" max="24" step="0.25"></label>
         <label for="l-daily">Hours per user per day (0 = no limit)<input id="l-daily" name="daily_hours" type="number" min="0" step="0.5"></label>
         <label for="l-gpus">Most GPUs running at once<input id="l-gpus" name="max_gpus" type="number" min="0" max="50" step="1"></label>
+        <label for="l-cph">Credits for 60 minutes of streaming (0 = show hours)<input id="l-cph" name="credits_per_hour" type="number" min="0" max="100000" step="1"></label>
         <label for="l-grace">GPU stops after nobody streams for (minutes)<input id="l-grace" name="idle_grace_minutes" type="number" min="1" max="240" step="1"></label>
         <label class="check" for="l-single"><input id="l-single" name="single_session" type="checkbox"> One live session per user (a new Start ends the old one)</label>
         <label class="check" for="l-signups"><input id="l-signups" name="signups_open" type="checkbox"> Anyone can create an account (off: existing users and invite codes only)</label>
         <div class="actions"><button class="btn primary" type="submit">Save the limits</button></div>
       </form>
+    </div>
+
+    <div class="box" id="links">
+      <h2>Studio links</h2>
+      <p class="small muted">A link opens the studio with no sign-in and no payment. It works in the first browser that starts it, only for the time you set, plus the grace time; then the stream stops.</p>
+      <form class="limits-grid" id="link-form">
+        <label for="lk-label">Name (optional, shown on the link page)<input id="lk-label" maxlength="60" placeholder="e.g. Demo for Ravi"></label>
+        <label for="lk-mode">Time limit<select id="lk-mode">
+          <option value="5">5 minutes (demo)</option><option value="10">10 minutes (demo)</option>
+          <option value="60" selected>1 hour from first use</option><option value="120">2 hours from first use</option>
+          <option value="180">3 hours from first use</option><option value="custom">Other length…</option>
+          <option value="window">Between two times (e.g. 4 pm to 6 pm)</option></select></label>
+        <label for="lk-minutes" data-for="custom" hidden>Minutes from first use<input id="lk-minutes" type="number" min="1" max="1440" step="1" value="30"></label>
+        <label for="lk-from" data-for="window" hidden>From<input id="lk-from" type="datetime-local"></label>
+        <label for="lk-to" data-for="window" hidden>To<input id="lk-to" type="datetime-local"></label>
+        <label for="lk-price">Price the guest pays (₹, 0 = free)<input id="lk-price" type="number" min="0" step="1" value="0"></label>
+        <label for="lk-grace">Grace time after the end (minutes)<input id="lk-grace" type="number" min="0" max="120" step="1" value="10"></label>
+        <label for="lk-within" data-for="duration">Must be opened within (days)<input id="lk-within" type="number" min="1" max="90" step="1" value="7"></label>
+        <div class="actions"><button class="btn primary" type="submit">Create the link</button></div>
+      </form>
+      <p class="notice good" id="lk-new" hidden></p>
+      <div class="table-scroll"><table><thead><tr><th>Link</th><th>Name</th><th>Time</th><th>Grace</th><th>Price</th><th>State</th><th></th></tr></thead><tbody id="link-rows"></tbody></table></div>
     </div>
 
     <div class="box" id="invites">

@@ -222,6 +222,19 @@ plus anyone an admin marks as admin. Everything an admin changes is written to t
   page and the Buy screen show the packages on sale. An order keeps its own copy of hours, price
   and validity, so editing a package never changes orders already made or paid. On the first start
   the packages come from `PACKS` (defaults ₹499 / ₹799 / ₹1,499 for 3 / 5 / 10 h, placeholders).
+* **Credits:** balances, packages and history are shown in credits, at the rate set under Limits
+  ("Credits for 60 minutes of streaming", default 200; 0 shows hours again). Credits are used only
+  while the camera streams: 200 credits = 60 minutes. Internally balances stay in seconds, so changing
+  the rate changes only how they are shown. The package editor has a Credits column next to Hours.
+* **Studio links** (no sign-in, no payment): create a link for **1, 2 or 3 hours** (or another
+  length) counted from the moment it is first started, or for a **time window** (for example 4 pm to
+  6 pm India time), plus a **grace time** after the end (default 10 minutes). The link
+  `https://magicpro.nacgenai.in/s/<id>` works in the first browser that presses Start (one-time
+  link; opening or previewing it doesn't use it up) and keeps working in that browser until the end
+  plus grace, then the stream stops (`reason: "time_up"`). Unused hour links expire after the
+  "must be opened within" days. Withdraw stops a live link within about 30 seconds. A link starts a
+  stopped GPU just like a customer's Start does, honours the maintenance pause, and its studio has its
+  own private face folder. Every link created or withdrawn is in the audit log.
 * **GPUs:** every pool GPU with its status (running, starting, stopping, stopped, unavailable),
   people streaming now, time up in this run and its cost so far (Vast hourly price × uptime), and
   **Turn off now** / **Turn on now**, plus **Turn all GPUs off**. Turning off goes through the Vast
@@ -253,6 +266,7 @@ Offline tests (fake Google, fake Razorpay, simulated Vast):
 
 ```bash
 python deploy/launcher/test_admin.py   # blocked user, daily cap, session cap, single session, signups closed, packages vs paid orders, validity, roles, overview, pool limits, GPU off/on with and without people streaming, auto start after a manual off, auto stop after use, maintenance
+python deploy/launcher/test_links.py   # credits, studio links (1-3 h, time window, grace, one browser, withdraw)
 python deploy/launcher/test_web.py && python deploy/launcher/test_pool.py
 ```
 

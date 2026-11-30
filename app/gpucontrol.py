@@ -135,8 +135,8 @@ def heartbeat(body: dict = Body(...)):
     return status()
 
 
-DIAG_KEYS = ("mode", "cam_fps", "sent_fps", "rx_fps", "shown_fps", "drop_enc", "drop_sock", "dec_err", "rtt_ms",
-             "kbps", "size", "hidden", "touch")
+DIAG_KEYS = ("mode", "cam_fps", "sent_fps", "rx_fps", "shown_fps", "drop_enc", "drop_sock", "drop_win", "queue_ms",
+             "dec_err", "rtt_ms", "kbps", "size", "hidden", "touch")
 
 
 def log_client_diag(cid, diag):

@@ -24,8 +24,59 @@ from .landmarks import outline_mask, polygon_mask
 
 PASS_SMOOTH = float(os.environ.get("MAGIC_PASS_SMOOTH", "0.5"))   # sigma per 128 px, input of extra passes
 DEMOSAIC = float(os.environ.get("MAGIC_DEMOSAIC", "0.3"))         # sigma per 128 px, after pixel boost
+SHARPEN_SIGMA = float(os.environ.get("MAGIC_SHARPEN_SIGMA", "1.0"))  # sigma per 128 px of the sharpening pass
 from .blending import color_match, paste_back
 from .onnx_utils import create_session, input_dtype
+
+
+def keep_factor(keeps, M, size):
+    """Mask multiplier that shows the real frame in kept regions. keeps: (polygon, sigma) or a list
+    of (polygon, sigma[, strength]); strength 0..1 blends partly (a half-closed eye)."""
+    if isinstance(keeps, tuple):
+        keeps = [keeps]
+    f = np.ones((size, size), np.float32)
+    for k in keeps:
+        strength = k[2] if len(k) > 2 else 1.0
+        if strength > 0.01:
+            f *= 1.0 - strength * polygon_mask(k[0], M, size, k[1])
+    return f
+
+
+def eye_keeps_into(out, crop, eyes, M, size):
+    """Closed eyes stay closed: the real eyelids go INTO the swapped crop, in the swapped face's colour.
+    Pasting the camera's own pixels showed an oval: real webcam light (a screen's blue on one side,
+    dim exposure) is not the swapped face's. So only the real eye area's BRIGHTNESS is kept (lid shape,
+    lash line), matched in level to the swapped skin on a ring around the eye; its COLOUR is the swapped
+    skin's, plus half of the real colour variation (lash line, lid crease). eyes: [(polygon, sigma,
+    strength)] from pipeline.closed_eyes."""
+    for poly, sigma, strength in eyes:
+        if strength <= 0.01:
+            continue
+        m = polygon_mask(poly, M, size, sigma)
+        core = (m > 0.05).astype(np.uint8)
+        ys, xs = np.nonzero(core)
+        if not len(ys):
+            continue
+        k = max(7, int(size * 0.09)) | 1                     # ring about half an eye height wide
+        x0, x1 = max(xs.min() - k, 0), min(xs.max() + k + 1, size)
+        y0, y1 = max(ys.min() - k, 0), min(ys.max() + k + 1, size)
+        c, mm = core[y0:y1, x0:x1], m[y0:y1, x0:x1]
+        ring = (cv2.dilate(c, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) > 0) & (c == 0)
+        if ring.sum() < 8:
+            continue
+        o = np.clip(out[y0:y1, x0:x1], 0, 255).astype(np.float32)
+        ol = cv2.cvtColor(o * (1 / 255.0), cv2.COLOR_BGR2LAB)
+        rl = cv2.cvtColor(crop[y0:y1, x0:x1].astype(np.float32) * (1 / 255.0), cv2.COLOR_BGR2LAB)
+        o_ring, r_ring = ol[ring].mean(axis=0), rl[ring].mean(axis=0)
+        lid = np.empty_like(rl)
+        lid[..., 0] = rl[..., 0] * float(np.clip((o_ring[0] + 1.0) / (r_ring[0] + 1.0), 0.6, 1.8))
+        # skin colour fades with darkness: the lash line and crease stay neutral dark, not red-brown
+        tone = np.clip(lid[..., 0] / max(float(o_ring[0]), 1.0), 0.0, 1.0)[..., None]
+        lid[..., 1:] = o_ring[1:] * tone + (rl[..., 1:] - r_ring[1:]) * 0.5
+        lid = cv2.cvtColor(lid, cv2.COLOR_LAB2BGR) * 255.0
+        w = (min(1.0, strength) * mm)[..., None]
+        out[y0:y1, x0:x1] = o * (1.0 - w) + lid * w
+    return out
 
 
 def load_emap(path: Path):
@@ -143,7 +194,7 @@ class FaceSwapper:
         return self.size * boost
 
     def swap_into(self, frame, kps, latent, mask, color_strength=0.0, boost=1, outline=None,
-                  outline_blur=0.3, keep=None, zoom=1.0, keep_poly=None, edge_detail=0.0, passes=1):
+                  outline_blur=0.3, keep=None, zoom=1.0, keep_poly=None, edge_detail=0.0, passes=1, sharpness=0.0, visible=None):
         """boost > 1 = pixel boost: align the face at size*boost, split it into boost x boost
         interleaved sub-images of the model's native size, swap each and re-interleave. Gives a
         real 256/512 swap from a 128 model (mask must be output_size(boost) square).
@@ -160,12 +211,20 @@ class FaceSwapper:
                 tmpl = (c + (tmpl - c) * np.float32(zoom)).astype(np.float32)
             self._boost_templates[key] = tmpl
         M = estimate_affine(kps, tmpl)
+        eyes = []
         if outline is not None:
             mask = outline_mask(outline, M, size, outline_blur)
-            if keep_poly is not None:           # real mouth from landmarks, soft-edged
-                mask = mask * (1.0 - polygon_mask(keep_poly[0], M, size, keep_poly[1]))
+            if keep_poly is not None:           # real mouth (as it is) / eyelids (in the face's tone)
+                kp = [keep_poly] if isinstance(keep_poly, tuple) else list(keep_poly)
+                eyes = [k for k in kp if len(k) > 2]
+                others = [k for k in kp if len(k) <= 2]
+                if others:
+                    mask = mask * keep_factor(others, M, size)
             elif keep is not None:
                 mask = mask * keep
+        if visible is not None:                 # hands, phones in front of the face stay real
+            from .occluder import visible_in
+            mask = mask * visible_in(visible, M, size, outline)
         crop = warp_face(frame, M, size)
         out = self._swap_crop(crop, latent, boost)
         for _ in range(max(1, passes) - 1):
@@ -176,6 +235,12 @@ class FaceSwapper:
             out = self._swap_crop(np.clip(src + 0.5, 0, 255).astype(np.uint8), latent, boost)
         if color_strength > 0:
             out = color_match(out, crop, mask, color_strength)
+        if sharpness > 0:
+            # crisp face without the enhancer: unsharp mask on the swapped crop (about 1 ms)
+            soft = cv2.GaussianBlur(out, (0, 0), SHARPEN_SIGMA * boost)
+            out = np.clip(cv2.addWeighted(out, 1.0 + sharpness, soft, -sharpness, 0), 0, 255)
+        if eyes:
+            out = eye_keeps_into(np.ascontiguousarray(out, dtype=np.float32), crop, eyes, M, size)
         paste_back(frame, out, M, mask, detail=edge_detail)
 
     def _swap_crop(self, crop, latent, boost):
