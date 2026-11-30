@@ -7,6 +7,9 @@ models/.trt_cache, so later starts are fast. Run tools/warmup.py after install t
 import ctypes
 import glob
 import os
+import re
+import shutil
+import subprocess
 
 import numpy as np
 import onnxruntime as ort
@@ -15,6 +18,39 @@ from . import config
 
 _preloaded = False
 _trt_ok = False
+_fp16 = None
+
+
+def fp16_reliable():
+    """False on GPUs where half precision gives black/NaN output and is slower than full precision:
+    GeForce GTX 16xx (Turing without tensor cores, the same reason other AI apps need "full precision"
+    there) and anything older than compute capability 7.0. Measured on a GTX 1650 Ti: the FP16 swap
+    model returned non-finite values (a black face) and took 522 ms against 149 ms in FP32.
+    MAGIC_FP16=0/1 overrides the check."""
+    global _fp16
+    if _fp16 is None:
+        env = os.environ.get("MAGIC_FP16", "")
+        if env in ("0", "1"):
+            _fp16 = env == "1"
+            return _fp16
+        _fp16 = True
+        exe = shutil.which("nvidia-smi") or os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
+        try:
+            out = subprocess.run([exe, "--query-gpu=name,compute_cap", "--format=csv,noheader"], capture_output=True,
+                                 text=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        line = (out.strip().splitlines() or [""])[0]
+        name, _, cap = line.rpartition(",")
+        try:
+            cc = float(cap)
+        except ValueError:
+            cc = 99.0
+        if re.search(r"GTX\s*16\d\d", name, re.I) or cc < 7.0:
+            _fp16 = False
+            print(f"[gpu] {name.strip() or 'GPU'} (compute {cap.strip() or '?'}): half precision is unreliable here, "
+                  "using full-precision models", flush=True)
+    return _fp16
 
 
 def _preload():
@@ -60,7 +96,7 @@ def providers(trt_profile=None, use_trt=True, fp16=True):
         config.TRT_CACHE.mkdir(parents=True, exist_ok=True)
         opts = {
             "device_id": config.GPU_ID,
-            "trt_fp16_enable": fp16,
+            "trt_fp16_enable": bool(fp16 and fp16_reliable()),
             "trt_engine_cache_enable": True,
             "trt_engine_cache_path": str(config.TRT_CACHE),
             "trt_timing_cache_enable": True,

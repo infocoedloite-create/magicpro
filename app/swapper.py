@@ -139,6 +139,7 @@ class FaceSwapper:
         self.provider = self.session.get_providers()[0]
         # one dispatcher runs the GPU calls of every stream in this process, batched
         self._batcher = Batcher(self._run_rows, max_items=32, name=f"batch-{self.name}") if self.batchable else None
+        self.nonfinite = 0                      # frames whose output had NaN/inf (FP16 failing on this GPU)
         self._warmup()
 
     def _run_rows(self, items):
@@ -185,6 +186,11 @@ class FaceSwapper:
         else:
             pred = self.session.run([self.out_name], {self.t_in.name: blob, self.s_in.name: lat})[0]
         pred = pred.astype(np.float32).transpose(0, 2, 3, 1)
+        if not np.isfinite(pred).all():
+            # half precision failing on this GPU (black face): the engine moves to the full-precision
+            # model; this frame gets neutral values instead of NaN
+            self.nonfinite += 1
+            pred = np.nan_to_num(pred, nan=0.0, posinf=1.0, neginf=0.0)
         if self.signed:
             pred = (pred + 1.0) * 0.5
         pred = np.clip(pred, 0, 1)[..., ::-1] * 255.0

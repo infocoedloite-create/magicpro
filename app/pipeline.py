@@ -25,7 +25,7 @@ from .fpsguard import FpsGuard, quality_at
 from .occluder import FaceOccluder
 from .face import FaceDetector, FaceRecognizer, KpsSmoother
 from .library import FaceLibrary
-from .onnx_utils import runtime_info
+from .onnx_utils import fp16_reliable, runtime_info
 from .swapper import FaceSwapper
 
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080)}
@@ -369,6 +369,7 @@ class Engine:
         self._fps_lock = threading.Lock()
         self._fps_t, self._fps_n = time.perf_counter(), 0
         self.browser_clients = 0
+        self._fp16_failed = False     # an FP16 model returned NaN/inf here: full precision from then on
         self._vcam = None
         self._camera_track = TrackState()       # the server-camera stream's own tracking state
         batcher.active_streams = self.active_streams
@@ -616,8 +617,12 @@ class Engine:
     def quality(self, s, level):
         """The (swap model, pixel boost, enhancer on) a stream runs at a guard level (app/fpsguard.py)."""
         model_id, boost, _ = resolve_swapper(s.swapper)
-        have_fp16 = (config.SWAPPERS / "inswapper_128_fp16.onnx").exists()
-        return quality_at(model_id, boost, bool(s.enhancer), level, have_fp16)
+        fp16_ok = fp16_reliable() and not self._fp16_failed
+        have_fp16 = fp16_ok and (config.SWAPPERS / "inswapper_128_fp16.onnx").exists()
+        model_id, boost, enh = quality_at(model_id, boost, bool(s.enhancer), level, have_fp16)
+        if model_id.endswith("_fp16") and not fp16_ok and (config.SWAPPERS / f"{model_id[:-5]}.onnx").exists():
+            model_id = model_id[:-5]            # same model in full precision (GTX 16xx and older GPUs)
+        return model_id, boost, enh
 
     def active_streams(self):
         return self.browser_clients + (1 if self.running else 0)
@@ -660,6 +665,9 @@ class Engine:
         model_id, boost, preset_color = resolve_swapper(s.swapper)
         model_id, boost, use_enh = self.quality(s, track.guard.level)
         swapper = self._get(self._swappers, config.SWAPPERS, FaceSwapper, model_id) if emb is not None else None
+        if swapper is not None and swapper.nonfinite and model_id.endswith("_fp16") and not self._fp16_failed:
+            self._fp16_failed = True
+            print(f"[gpu] {model_id} returned invalid values on this GPU: switching to full precision", flush=True)
         if swapper is None:
             self.stats.update(faces=0, detect_ms=0.0, swap_ms=0.0, enhance_ms=0.0)
             if s.disclosure_label and emb is not None:
