@@ -224,6 +224,12 @@ class Gate:
                     "blocked": block[0] if block else None, "studio_error": self.studio_error,
                     "server": paths.CONFIG["server"]}
 
+        @p.get("/desktop/api/obs")
+        def obs_link():
+            """The fixed OBS Browser Source link (desktop/obs.py) for the studio's OBS panel."""
+            obs = getattr(self, "obs", None)
+            return {"url": obs.url if obs else None, "port": obs.port if obs else None}
+
         def call(fn, *a):
             try:
                 return fn(*a)

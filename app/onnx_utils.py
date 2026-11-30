@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 
 import numpy as np
 import onnxruntime as ort
@@ -19,6 +20,7 @@ from . import config
 _preloaded = False
 _trt_ok = False
 _fp16 = None
+_fp16_lock = threading.Lock()
 
 
 def fp16_reliable():
@@ -28,12 +30,18 @@ def fp16_reliable():
     model returned non-finite values (a black face) and took 522 ms against 149 ms in FP32.
     MAGIC_FP16=0/1 overrides the check."""
     global _fp16
-    if _fp16 is None:
+    if _fp16 is not None:
+        return _fp16
+    # several stream workers ask at once on the first frames: decide once, then publish the answer
+    # (setting a placeholder first let a second thread load the FP16 model while nvidia-smi ran)
+    with _fp16_lock:
+        if _fp16 is not None:
+            return _fp16
         env = os.environ.get("MAGIC_FP16", "")
         if env in ("0", "1"):
             _fp16 = env == "1"
             return _fp16
-        _fp16 = True
+        ok = True
         exe = shutil.which("nvidia-smi") or os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
         try:
             out = subprocess.run([exe, "--query-gpu=name,compute_cap", "--format=csv,noheader"], capture_output=True,
@@ -47,10 +55,11 @@ def fp16_reliable():
         except ValueError:
             cc = 99.0
         if re.search(r"GTX\s*16\d\d", name, re.I) or cc < 7.0:
-            _fp16 = False
+            ok = False
             print(f"[gpu] {name.strip() or 'GPU'} (compute {cap.strip() or '?'}): half precision is unreliable here, "
                   "using full-precision models", flush=True)
-    return _fp16
+        _fp16 = ok
+        return _fp16
 
 
 def _preload():

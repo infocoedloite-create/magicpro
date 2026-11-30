@@ -83,7 +83,9 @@ body.dk-has-titlebar { padding-top: 40px; }
 .dk-tb-win-btn:hover { background: #22252a; color: #fff; }
 .dk-tb-close:hover { background: #e81123; color: #fff; }
 
-/* desktop studio: the OBS / virtual-camera help note (studio.js) */
-.dk-obs-hint { margin: 0 0 14px; padding: 12px 14px; border: 1px solid #3a3a22; border-radius: 6px;
-  background: rgba(242, 169, 59, .08); color: #ecedee; font-size: 13px; line-height: 1.5; }
-.dk-obs-hint b { color: #f2a93b; }
+/* desktop studio: the OBS Studio panel (studio.js) */
+.dk-obs { border-color: #3a3a22; }
+.dk-obs-row { display: flex; gap: 8px; }
+.dk-obs-row input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; background: var(--bg, #0e0f11); color: var(--ink, #ecedee);
+  border: 1px solid var(--line, #2a2e33); border-radius: 4px; font: 13px var(--mono, Consolas, monospace); }
+.dk-obs .hint b { color: #f2a93b; }

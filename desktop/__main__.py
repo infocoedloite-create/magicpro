@@ -130,6 +130,9 @@ def main(argv=None):
     upd = Updater(cfg["server"], cfg["channel"], cfg["release_pubkey"], paths.UPDATES, on_exit=quit_app)
     setup = Setup()
     gate = Gate(lic, upd, setup, port, life)
+    from .obs import ObsServer
+    gate.obs = ObsServer(gate)        # a fixed OBS Browser Source address (the studio port changes every start)
+    gate.obs.start()
     threading.Thread(target=lic.run, name="license", daemon=True).start()
     threading.Thread(target=upd.run, name="updates", daemon=True).start()
 
