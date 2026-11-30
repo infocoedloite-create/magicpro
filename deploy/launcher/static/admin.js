@@ -306,7 +306,16 @@
         k.state === "revoked"
           ? act(k, "unrevoke", "Activate")
           : act(k, "revoke", "Deactivate", `Deactivate ${k.key}? The PC using it locks within 30 minutes (at most ${offline_hours} h offline). You can activate it again later.`, "danger"),
-        k.email ? act(k, "release", "Free from account", `Free ${k.key} from ${k.email} and its PC, so it can be given to someone else?`) : null)))));
+        k.email ? act(k, "release", "Free from account", `Free ${k.key} from ${k.email} and its PC, so it can be given to someone else?`) : null,
+        ((k.email_lock || k.email) && k.state !== "revoked") ? btn(k.mailed ? "E-mail again" : "Send by e-mail", "ghost", async () => {
+          const to = k.email_lock || k.email;
+          if (!confirm(`E-mail ${k.key} to ${to}, with the download link and how to activate it?`)) return;
+          try {
+            const r = await call("/api/admin/desktop/key/mail", { key: k.key });
+            msg(`${k.key} e-mailed to ${r.sent_to}.`); loadDesktop();
+          } catch (err) { msg(err.message, "bad"); }
+        }) : null,
+        k.mailed ? el("span", { className: "muted small", textContent: `e-mailed ${when(k.mailed)}` }) : null)))));
     if (!keys.length) $("#dk-rows").replaceChildren(el("tr", {}, el("td", { colSpan: 8, className: "muted", textContent: "No keys yet." })));
     const rel = await call("/api/admin/desktop/release");
     $("#dk-release").textContent = ["stable", "beta"].map((c) => `${c}: ${rel[c] ? "v" + rel[c].version : "none"}`).join(" · ")
@@ -372,16 +381,18 @@
     const form = e.target;
     const f = Object.fromEntries(new FormData(form));
     try {
-      const body = { ...f, count: Number(f.count), days: Number(f.days), start_now: form.start_now.checked };
+      const body = { ...f, count: Number(f.count), days: Number(f.days), start_now: form.start_now.checked, send: form.send.checked };
       const r = await call("/api/admin/desktop/keys", body);
       $("#dk-new").hidden = false;
       $("#dk-new").textContent = r.keys.join("\n");
+      const sent = r.mailed && r.mailed.length ? ` E-mailed to ${r.mailed[0]} with the download link and activation steps.` : "";
       if (r.started) {
         const L = r.license;
-        msg(`Key ${r.keys[0]} created and started for ${L.email_lock}: ${L.days}-day subscription, ${L.days_left} days left, ends ${when(L.expires)}. Give the customer this key; it is already counting down.`);
+        msg(`Key ${r.keys[0]} created and started for ${L.email_lock}: ${L.days}-day subscription, ${L.days_left} days left, ends ${when(L.expires)}.${sent || " Give the customer this key; it is already counting down."}`);
       } else {
-        msg(`${r.keys.length} key(s) created. Copy them from the box under the form.`);
+        msg(`${r.keys.length} key(s) created.${sent || " Copy them from the box under the form."}`);
       }
+      if (r.mail_error) msg(`Key created, but the e-mail wasn't sent: ${r.mail_error} Send it again from the list.`, "bad");
       loadDesktop();
     } catch (err) { msg(err.message, "bad"); }
   });

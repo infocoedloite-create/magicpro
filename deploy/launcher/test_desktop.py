@@ -238,6 +238,67 @@ def test_admin_create_and_start_now():
     assert admin.post("/api/admin/desktop/key", json={"key": k2, "action": "unrevoke"}).json()["license"]["state"] != "revoked"
 
 
+def test_admin_emails_key():
+    app = build()
+    admin = browser(app, "adm", "admin@example.com")
+    L = app.state.licenses
+    n = len(MAIL.sent)
+    # e-mailing on create needs an address and one key; nothing is made when it's refused
+    before = len(L.list(""))
+    assert admin.post("/api/admin/desktop/keys", json={"count": 1, "days": 30, "send": True}).status_code == 400
+    assert admin.post("/api/admin/desktop/keys", json={"count": 3, "days": 30, "send": True,
+                                                       "email": "ravi@gmail.com"}).status_code == 400
+    assert len(L.list("")) == before and len(MAIL.sent) == n
+
+    # create + e-mail: the customer gets the key, the download link and the steps
+    r = admin.post("/api/admin/desktop/keys", json={"count": 1, "days": 30, "plan": "Monthly", "send": True,
+                                                    "email": "Ravi@Gmail.com"}).json()
+    key = r["keys"][0]
+    assert r["mailed"] == ["ravi@gmail.com"] and not r["mail_error"]
+    m = MAIL.sent[-1]
+    assert m["to"] == "ravi@gmail.com" and "Magic Pro Desktop key" in m["subject"]
+    assert key in m["text"] and f"{SITE}/download" in m["text"] and "Monthly" in m["text"] and "ravi@gmail.com" in m["text"]
+    assert L.get(key)["mailed"] == T[0]
+    row = admin.get("/api/admin/desktop/keys?search=ravi").json()["keys"][0]
+    assert row["mailed"] == T[0]
+
+    # sending again from the list: same per-address limit as sign-in codes
+    again = admin.post("/api/admin/desktop/key/mail", json={"key": key})
+    assert again.status_code == 400 and "30 seconds" in again.json()["detail"]
+    T[0] += 31
+    ok = admin.post("/api/admin/desktop/key/mail", json={"key": key})
+    assert ok.status_code == 200 and ok.json()["sent_to"] == "ravi@gmail.com" and MAIL.sent[-1]["to"] == "ravi@gmail.com"
+
+    # the e-mailed key activates with that address (6-digit code)
+    T[0] += 31
+    net = Net(app)
+    a = client(net, PC_A, "mail1")
+    a.email_start(key, "ravi@gmail.com")
+    st = a.email_verify(MAIL.code("ravi@gmail.com"))
+    assert st["active"] and st["days_left"] == 30 and st["email"] == "ravi@gmail.com"
+
+    # deactivated keys, keys without an address, unknown keys and non-admins are refused
+    T[0] += 31
+    admin.post("/api/admin/desktop/key", json={"key": key, "action": "revoke"})
+    r = admin.post("/api/admin/desktop/key/mail", json={"key": key})
+    assert r.status_code == 400 and "deactivated" in r.json()["detail"]
+    plain = make_keys(admin)[0]
+    r = admin.post("/api/admin/desktop/key/mail", json={"key": plain})
+    assert r.status_code == 400 and "e-mail address" in r.json()["detail"]
+    assert admin.post("/api/admin/desktop/key/mail", json={"key": "MPRO-ZZZZ-ZZZZ-ZZZZ-ZZZZ"}).status_code in (400, 404)
+    fay = browser(app, "g-fay2", "fay2@gmail.com")
+    assert fay.post("/api/admin/desktop/key/mail", json={"key": plain}).status_code == 403
+
+    # no e-mail set up on the site: a clear 503 and no key made
+    MAIL.ready = False
+    try:
+        before = len(L.list(""))
+        r = admin.post("/api/admin/desktop/keys", json={"count": 1, "days": 30, "send": True, "email": "x@gmail.com"})
+        assert r.status_code == 503 and len(L.list("")) == before
+    finally:
+        MAIL.ready = True
+
+
 def test_unknown_and_locked_keys():
     app = build()
     net = Net(app)

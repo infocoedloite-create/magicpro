@@ -451,6 +451,54 @@ class Licenses:
             v.set("email_sends", doc_id, {"t": recent + [t]})
         self.b.run(fn)
 
+    # ----- an admin e-mails a key to its customer -----
+    def key_mail(self, key, download_url, support=""):
+        """-> (to, subject, text): a key for the address it was made for (or the account holding it),
+        with where to download Magic Pro and how to activate it. Counts against the same per-address
+        limit as the sign-in codes (_count_send: one per 30 s, five per hour)."""
+        t = self.clock()
+        lic = self.get(key)
+        if not lic:
+            raise ValueError("No such key.")
+        if lic.get("revoked"):
+            raise ValueError("This key is deactivated. Activate it before sending it.")
+        to = lic.get("email_lock") or lic.get("email")
+        if not to:
+            raise ValueError("This key isn't for an e-mail address. Create the key with the customer's e-mail address.")
+        try:
+            self._count_send(to, t)
+        except ValueError as e:
+            raise ValueError(f"An e-mail just went to {to}. Wait 30 seconds and send again." if "30 seconds" in str(e)
+                             else f"{to} got 5 e-mails in the last hour. Try again later.") from e
+        exp = lic.get("expires")
+        span = (f"until {time.strftime('%d %b %Y', time.gmtime(float(exp)))}" if exp
+                else f"{float(lic.get('days') or 0):g} days, counted from the day you activate it")
+        lines = [f"Hello{' ' + lic['name'] if lic.get('name') else ''},", "",
+                 "Here is your Magic Pro Desktop subscription key:", "", f"    {key}", "",
+                 f"Plan: {lic.get('plan') or 'Magic Pro Desktop'}, {span}.", "",
+                 "To start:",
+                 f"1. Download Magic Pro for Windows: {download_url}",
+                 "2. Install it and open Magic Pro.",
+                 f"3. Type in the key above and sign in with this e-mail address ({to}): with Google, or with the"
+                 " 6-digit code Magic Pro e-mails you.",
+                 "4. That's it: Magic Pro is activated on your PC.", "",
+                 "The key works on one PC, with this e-mail address only. Keep it private."]
+        if support:
+            lines += ["", f"Questions? Write to {support}."]
+        lines += ["", "Magic Pro"]
+        return to, "Your Magic Pro Desktop key", "\n".join(lines) + "\n"
+
+    def mark_mailed(self, key, to):
+        t = self.clock()
+
+        def fn(v):
+            lic = v.get("licenses", key)
+            if lic:
+                lic["mailed"] = t
+                _event(lic, t, "e-mailed", to)
+                v.set("licenses", key, lic)
+        self.b.run(fn)
+
     # ----- the app renews its licence -----
     def refresh(self, key, refresh_token, machine, app_version=""):
         t = self.clock()
@@ -728,7 +776,8 @@ def lic_view(lic, now, admin=False):
            "app_version": lic.get("app_version", "")}
     if admin:
         out.update(email=lic.get("email", ""), email_lock=lic.get("email_lock", ""), note=lic.get("note", ""),
-                   created=lic.get("created"), moves=lic.get("moves", 0), events=lic.get("events", [])[:10])
+                   created=lic.get("created"), moves=lic.get("moves", 0), events=lic.get("events", [])[:10],
+                   mailed=lic.get("mailed"))
     return out
 
 
@@ -954,10 +1003,41 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
         return {"keys": [lic_view(x, t, admin=True) for x in L.list(search)], "ready": L.ready, "mail_ready": mail.ready,
                 "offline_hours": L.offline_s / 3600}
 
+    def download_link():
+        """The site's own installer page (the .exe is served from /dl), or DESKTOP_DOWNLOAD_URL."""
+        u = (getattr(settings, "desktop_url", "") or "/download").strip()
+        return u if u.startswith("http") else account + (u if u.startswith("/") else "/" + u)
+
+    def send_key(key, admin_email):
+        if not mail.ready:
+            raise HTTPException(503, "E-mail isn't set up on this website (SMTP_HOST, MAIL_FROM).")
+        try:
+            to, subject, text = L.key_mail(key, download_link(), getattr(settings, "support_email", "") or "")
+            mail.send(to, subject, text)
+        except ValueError as e:
+            raise HTTPException(400, str(e).replace("The code couldn't be sent", "The e-mail couldn't be sent")) from e
+        L.mark_mailed(key, to)
+        db.audit(admin_email, "desktop_key_mailed", key, to)
+        return to
+
+    @app.post("/api/admin/desktop/key/mail")
+    def admin_mail_key(request: Request, body: dict = Body(...)):
+        a = need_admin(request)
+        key = clean_key(body.get("key", ""))
+        to = send_key(key, a["email"])
+        return {"sent_to": to, "license": lic_view(L.get(key), L.clock(), admin=True)}
+
     @app.post("/api/admin/desktop/keys")
     def admin_make_keys(request: Request, body: dict = Body(...)):
         a = need_admin(request)
         start_now = bool(body.get("start_now"))
+        if body.get("send"):                       # checked before any key is made
+            if not str(body.get("email", "")).strip():
+                raise HTTPException(400, "To e-mail the key, give the customer's e-mail address.")
+            if not start_now and str(body.get("count", 1)).strip() not in ("1", "1.0"):
+                raise HTTPException(400, "E-mail sends one key: set How many to 1 (or send keys one by one from the list).")
+            if not mail.ready:
+                raise HTTPException(503, "E-mail isn't set up on this website (SMTP_HOST, MAIL_FROM).")
         try:
             keys = L.create_keys(body.get("count", 1), body.get("days", 30), str(body.get("plan", "")),
                                  str(body.get("note", "")), str(body.get("email", "")), a["email"], start_now=start_now)
@@ -965,7 +1045,13 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
             raise HTTPException(400, str(e)) from e
         db.audit(a["email"], "desktop_keys_created", keys[0] if start_now else "",
                  f"{len(keys)} × {body.get('days')} days {'STARTED now ' if start_now else ''}{body.get('email', '')}".strip())
-        return {"keys": keys, "started": start_now,
+        mailed, mail_error = [], ""
+        if body.get("send"):                       # e-mail the new key to the customer right away
+            try:
+                mailed.append(send_key(keys[0], a["email"]))
+            except HTTPException as e:              # the key exists: the admin can send it again from the list
+                mail_error = f"{keys[0]}: {e.detail}"
+        return {"keys": keys, "started": start_now, "mailed": mailed, "mail_error": mail_error,
                 "license": lic_view(L.get(keys[0]), L.clock(), admin=True) if start_now else None}
 
     @app.post("/api/admin/desktop/key")
