@@ -118,6 +118,9 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
     def page(name, request, **ctx):
         user = current(request)
         packs = db.list_packages(enabled_only=True)
+        lic = getattr(app.state, "licenses", None)
+        ctx.setdefault("desktop_plans", lic.get_plans(on_sale_only=True) if lic else [])
+        ctx.setdefault("desktop_url", S.desktop_url)
         html = jenv.get_template(name).render(S=S, user=user, is_admin=is_admin(user), packs=packs,
                                               min_price=min((p["price_inr"] for p in packs), default=0),
                                               test_mode=not rp.live, **ctx)
