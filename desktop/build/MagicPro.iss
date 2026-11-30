@@ -37,6 +37,9 @@ AppName=Magic Pro
 AppVersion={#AppVersion}
 AppVerName=Magic Pro {#AppVersion}
 AppPublisher=Magic Pro
+AppPublisherURL=https://magicpro-desk.nacgenai.in
+AppSupportURL=https://magicpro-desk.nacgenai.in/download
+AppUpdatesURL=https://magicpro-desk.nacgenai.in/download
 VersionInfoVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\MagicPro
 DisableProgramGroupPage=yes
@@ -59,8 +62,7 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
-Name: "obs"; Description: "Install OBS Studio (free, from the OBS Project) for the virtual camera in Zoom, Meet, Teams and OBS. Windows asks for permission."; GroupDescription: "Also install:"; Check: not ObsInstalled
+Name: "obs"; Description: "Install OBS Studio (free, from the OBS Project) for the virtual camera in Zoom, Meet, Teams and OBS. Windows asks for permission."; GroupDescription: "Also install:"; Check: not ObsInstalled; Flags: unchecked
 
 [InstallDelete]
 ; program files are replaced as a whole on every install, so nothing stale is left behind
@@ -78,8 +80,9 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdi
 Name: "{app}\models"
 
 [Icons]
-Name: "{autoprograms}\Magic Pro"; Filename: "{app}\MagicPro.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Magic Pro"; Filename: "{app}\MagicPro.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+; both shortcuts are created automatically; IconFilename points at the embedded logo
+Name: "{autoprograms}\Magic Pro"; Filename: "{app}\MagicPro.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MagicPro.exe"
+Name: "{autodesktop}\Magic Pro"; Filename: "{app}\MagicPro.exe"; WorkingDir: "{app}"; IconFilename: "{app}\MagicPro.exe"
 
 [Run]
 ; also runs after a silent update (no skipifsilent), which restarts the app

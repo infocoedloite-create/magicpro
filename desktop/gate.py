@@ -28,7 +28,8 @@ WEB = paths.ROOT / "desktop" / "web"
 NO_CACHE = {"Cache-Control": "no-store"}
 STREAMS = ("/video.mjpg",)
 CLOUD_ONLY = ("/api/gpu/stop", "/api/gpu/tunnel")      # GPU-pool controls of the hosted service
-INJECT = ('<link rel="stylesheet" href="/desktop/static/desktop.css">'
+INJECT = ('<link rel="icon" href="/desktop/static/icon.png">'
+          '<link rel="stylesheet" href="/desktop/static/desktop.css">'
           '<script src="/desktop/static/badge.js" defer></script>')
 
 
@@ -208,7 +209,10 @@ class Gate:
 
         @p.get("/favicon.ico")
         def favicon():
-            return FileResponse(WEB / "icon.svg", media_type="image/svg+xml")
+            ico = WEB / "magicpro.ico"
+            if ico.exists():
+                return FileResponse(ico, media_type="image/x-icon")
+            return FileResponse(WEB / "icon.png", media_type="image/png")
 
         @p.get("/desktop/api/status")
         def status():

@@ -104,8 +104,10 @@ Write-Host '== program files'
 Invoke-Py (Join-Path $Root 'desktop\build\stage.py') $Out --mode $Protect --python (Join-Path $PyDir 'python.exe')
 
 # 6. icon + MagicPro.exe (C# compiler that ships with Windows)
-$Ico = Join-Path $Cache 'magicpro.ico'
-if (-not (Test-Path $Ico)) { Invoke-Py (Join-Path $Root 'desktop\build\make_icon.py') $Ico }
+# the app logo (desktop/build/magicpro.ico), used for MagicPro.exe, the installer, the shortcuts and
+# the uninstall entry; desktop/build/make_logo.py regenerates it from desktop/build/logo.png
+$Ico = Join-Path $Root 'desktop\build\magicpro.ico'
+if (-not (Test-Path $Ico)) { throw "desktop\build\magicpro.ico is missing. Run: py -3.12 desktop\build\make_icon.py `"$Ico`"" }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 Invoke-Checked $csc /nologo /target:winexe /optimize+ "/out:$(Join-Path $Out 'MagicPro.exe')" "/win32icon:$Ico" `
   /reference:System.Windows.Forms.dll /reference:System.Core.dll (Join-Path $Root 'desktop\build\launcher.cs')
