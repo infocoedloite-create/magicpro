@@ -350,6 +350,31 @@ def test_secretless_signin():
     assert attempt("good", aud="someone-else")[1] == "/?signin=failed"
 
 
+def test_dl_streaming_and_traversal():
+    """/dl streams downloads chunked (no Content-Length, so Cloud Run's 32 MiB cap never applies) and
+    refuses path traversal."""
+    import os
+    app, _, _ = build()
+    c = TestClient(app, base_url=SITE)
+    here = os.path.dirname(os.path.abspath(__file__))
+    dl = os.path.join(here, "downloads")
+    os.makedirs(dl, exist_ok=True)
+    probe = os.path.join(dl, "__probe.bin")
+    data = os.urandom(4096)
+    with open(probe, "wb") as f:
+        f.write(data)
+    try:
+        r = c.get("/dl/__probe.bin")
+        assert r.status_code == 200 and r.content == data
+        assert "content-length" not in {k.lower() for k in r.headers}, "should be chunked, no Content-Length"
+        assert c.get("/dl/does-not-exist.bin").status_code == 404
+        # path traversal in every form stays inside downloads/
+        for bad in ("/dl/../main.py", "/dl/..%2fmain.py", "/dl/%2e%2e/main.py", "/dl/sub/../../main.py"):
+            assert c.get(bad).status_code == 404, bad
+    finally:
+        os.remove(probe)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
