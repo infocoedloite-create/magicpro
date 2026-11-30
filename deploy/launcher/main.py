@@ -23,7 +23,7 @@ from urllib.parse import quote, urlparse
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -133,9 +133,29 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
     app = FastAPI(title="Magic Pro", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     # the Windows installer is served from the site itself (no storage bucket needed): deploy with
-    # the .exe in deploy/launcher/downloads/, and the /download page links to it
-    (HERE / "downloads").mkdir(exist_ok=True)
-    app.mount("/dl", StaticFiles(directory=HERE / "downloads"), name="dl")
+    # the .exe in deploy/launcher/downloads/, and the /download page links to it. Streamed in chunks
+    # (no Content-Length) so Cloud Run's ~32 MiB buffered-response limit doesn't 500 the 57 MB model.
+    DL_DIR = (HERE / "downloads").resolve()
+    DL_DIR.mkdir(exist_ok=True)
+
+    @app.get("/dl/{path:path}")
+    def dl_file(path: str):
+        f = (DL_DIR / path).resolve()
+        if f != DL_DIR and DL_DIR not in f.parents:
+            raise HTTPException(404)
+        if not f.is_file():
+            raise HTTPException(404, "Not found.")
+
+        def chunks():
+            with open(f, "rb") as fh:
+                while True:
+                    b = fh.read(1 << 20)
+                    if not b:
+                        break
+                    yield b
+        return StreamingResponse(chunks(), media_type="application/octet-stream",
+                                 headers={"Content-Disposition": f'attachment; filename="{f.name}"',
+                                          "Cache-Control": "public, max-age=300"})
     app.state.store, app.state.pool, app.state.settings = db, pool, S
 
     machine = ("/api/gpu/usage", "/api/pay/webhook", "/api/node/heartbeat", "/api/pool/tick")
