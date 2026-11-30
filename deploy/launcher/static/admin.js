@@ -294,12 +294,20 @@
   });
   $("#dk-make").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
+    const form = e.target;
+    const f = Object.fromEntries(new FormData(form));
     try {
-      const { keys } = await call("/api/admin/desktop/keys", { ...f, count: Number(f.count), days: Number(f.days) });
+      const body = { ...f, count: Number(f.count), days: Number(f.days), start_now: form.start_now.checked };
+      const r = await call("/api/admin/desktop/keys", body);
       $("#dk-new").hidden = false;
-      $("#dk-new").textContent = keys.join("\n");
-      msg(`${keys.length} key(s) created. Copy them from the box under the form.`); loadDesktop();
+      $("#dk-new").textContent = r.keys.join("\n");
+      if (r.started) {
+        const L = r.license;
+        msg(`Key ${r.keys[0]} created and started for ${L.email_lock}: ${L.days}-day subscription, ${L.days_left} days left, ends ${when(L.expires)}. Give the customer this key; it is already counting down.`);
+      } else {
+        msg(`${r.keys.length} key(s) created. Copy them from the box under the form.`);
+      }
+      loadDesktop();
     } catch (err) { msg(err.message, "bad"); }
   });
   $("#dk-rel").addEventListener("submit", async (e) => {

@@ -84,8 +84,9 @@
         <label>How many<input name="count" type="number" min="1" max="200" value="1" required></label>
         <label>Days<input name="days" type="number" min="1" max="3660" value="30" required></label>
         <label>Plan name<input name="plan" maxlength="40" placeholder="Monthly"></label>
-        <label>Only for e-mail (optional)<input name="email" type="email" maxlength="120"></label>
+        <label>For e-mail<input name="email" type="email" maxlength="120" placeholder="customer@email"></label>
         <label>Note<input name="note" maxlength="200" placeholder="Order, customer…"></label>
+        <label class="dk-startnow" style="flex:1 1 100%"><input name="start_now" type="checkbox"> Start the subscription today (makes one key, tied to the e-mail above, already counting down from now)</label>
         <button class="btn primary" type="submit">Create keys</button>
       </form>
       <pre class="small" id="dk-new" hidden style="user-select:all;white-space:pre-wrap"></pre>

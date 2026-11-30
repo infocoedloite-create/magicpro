@@ -157,15 +157,21 @@ class Licenses:
         return self.priv is not None
 
     # ----- admin -----
-    def create_keys(self, count, days, plan="", note="", email="", admin=""):
+    def create_keys(self, count, days, plan="", note="", email="", admin="", start_now=False):
         count, days = int(count), float(days)
+        start_now = bool(start_now)
+        email = email.strip().lower()
+        if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise ValueError("That e-mail address doesn't look right.")
+        if start_now:
+            # "assign + start now": one key, tied to the customer's e-mail, clock running from today
+            if not email:
+                raise ValueError("To start the subscription now, give the customer's e-mail address.")
+            count = 1
         if not 1 <= count <= 200:
             raise ValueError("Make between 1 and 200 keys at a time.")
         if not 0 < days <= 3660:
             raise ValueError("Days must be between 1 and 3660.")
-        email = email.strip().lower()
-        if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-            raise ValueError("That e-mail address doesn't look right.")
         t, out = self.clock(), []
 
         def fn(v):
@@ -173,10 +179,15 @@ class Licenses:
                 k = new_key()
                 while v.get("licenses", k):
                     k = new_key()
-                v.set("licenses", k, {"key": k, "days": days, "plan": plan.strip()[:40] or f"{days:g} days",
-                                      "note": note.strip()[:200], "email_lock": email, "created": t, "created_by": admin,
-                                      "sub": "", "email": "", "name": "", "activated": None, "expires": None,
-                                      "revoked": False, "machine": None, "moves": 0, "last_seen": None, "events": []})
+                lic = {"key": k, "days": days, "plan": plan.strip()[:40] or f"{days:g} days",
+                       "note": note.strip()[:200], "email_lock": email, "created": t, "created_by": admin,
+                       "sub": "", "email": "", "name": "", "activated": None, "expires": None,
+                       "revoked": False, "machine": None, "moves": 0, "last_seen": None, "events": []}
+                if start_now:
+                    lic["activated"] = t
+                    lic["expires"] = t + days * 86400
+                    _event(lic, t, "started", f"{days:g} days from today, for {email}")
+                v.set("licenses", k, lic)
                 out.append(k)
         self.b.run(fn)
         return out
@@ -836,13 +847,16 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
     @app.post("/api/admin/desktop/keys")
     def admin_make_keys(request: Request, body: dict = Body(...)):
         a = need_admin(request)
+        start_now = bool(body.get("start_now"))
         try:
             keys = L.create_keys(body.get("count", 1), body.get("days", 30), str(body.get("plan", "")),
-                                 str(body.get("note", "")), str(body.get("email", "")), a["email"])
+                                 str(body.get("note", "")), str(body.get("email", "")), a["email"], start_now=start_now)
         except (ValueError, TypeError) as e:
             raise HTTPException(400, str(e)) from e
-        db.audit(a["email"], "desktop_keys_created", "", f"{len(keys)} × {body.get('days')} days {body.get('email', '')}".strip())
-        return {"keys": keys}
+        db.audit(a["email"], "desktop_keys_created", keys[0] if start_now else "",
+                 f"{len(keys)} × {body.get('days')} days {'STARTED now ' if start_now else ''}{body.get('email', '')}".strip())
+        return {"keys": keys, "started": start_now,
+                "license": lic_view(L.get(keys[0]), L.clock(), admin=True) if start_now else None}
 
     @app.post("/api/admin/desktop/key")
     def admin_key(request: Request, body: dict = Body(...)):

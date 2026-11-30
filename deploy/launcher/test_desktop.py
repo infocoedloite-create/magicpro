@@ -199,6 +199,38 @@ def test_activate_one_pc_one_account():
     assert a3.poll()["state"] != "pending"
 
 
+def test_admin_create_and_start_now():
+    app = build()
+    admin = browser(app, "adm", "admin@example.com")
+    L = app.state.licenses
+    # start_now needs an e-mail and makes exactly one key, clock running from today
+    assert admin.post("/api/admin/desktop/keys", json={"count": 3, "days": 30, "start_now": True}).status_code == 400
+    r = admin.post("/api/admin/desktop/keys", json={"count": 3, "days": 30, "start_now": True,
+                                                    "email": "Sara@gmail.com", "plan": "Monthly"}).json()
+    assert len(r["keys"]) == 1 and r["started"] and r["license"]["email_lock"] == "sara@gmail.com"
+    key = r["keys"][0]
+    lic = L.get(key)
+    assert lic["activated"] == L.clock() and lic["expires"] == L.clock() + 30 * 86400 and lic["email_lock"] == "sara@gmail.com"
+    assert r["license"]["state"] == "no PC" and r["license"]["days_left"] == 30
+
+    # the customer installs 10 days later: the window does NOT reset; same PC gets what's left
+    T[0] += 10 * 86400
+    net = Net(app)
+    a = client(net, PC_A, "sn1")
+    sara = browser(app, "g-sara", "sara@gmail.com")
+    assert activate(a, sara, key).status_code == 200
+    assert a.poll()["active"] and a.status()["days_left"] == 20
+    # only the locked e-mail may claim it
+    T2 = key
+    b = client(net, PC_B, "sn2")
+    other = browser(app, "g-oth", "other@gmail.com")
+    assert activate(b, other, T2).status_code == 400
+
+    # a plain create (no start_now) still leaves the clock for first activation
+    r2 = admin.post("/api/admin/desktop/keys", json={"count": 2, "days": 15}).json()
+    assert len(r2["keys"]) == 2 and not r2["started"] and L.get(r2["keys"][0])["activated"] is None
+
+
 def test_unknown_and_locked_keys():
     app = build()
     net = Net(app)
