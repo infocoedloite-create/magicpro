@@ -55,3 +55,9 @@
 .dk-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: #34d399; }
 .dk-chip.warn .dot { background: #f2a93b; }
 .dk-chip.update { border-color: #f2a93b; color: #f2a93b; }
+
+/* activation: Google first, the e-mail code as the alternative */
+.dk-google { gap: 10px; min-height: 48px; font-size: 15px; }
+.dk-google svg { flex: none; background: #fff; border-radius: 50%; padding: 2px; width: 22px; height: 22px; }
+.dk-or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 4px 0 !important; }
+.dk-or::before, .dk-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }

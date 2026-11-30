@@ -41,14 +41,30 @@ MagicPro.exe ─► python\pythonw.exe -m desktop
 1. **Keys.** An admin creates keys on the admin page at `magicpro.nacgenai.in/admin` (**Desktop keys**): how many, how many days,
    a plan name, optionally the only e-mail address allowed to use them. Keys look like
    `MPRO-7KQ2M-XW9HD-R4TNB-3CFZA`. The days start counting at the first activation.
-2. **Activation.** The customer types the key and their e-mail address in the program and
-   presses **E-mail me a code**. The website e-mails a 6-digit code (valid 10 minutes, 5 tries,
-   at most one code per 30 s and five per hour per address); they type it in the program and it is
-   activated. No browser step. A code is only sent for a valid key, or to an address that already
-   owns a key (activating the same PC again without the key), so the form can't be used to send
-   mail to strangers. If the address also signed in on the website with Google, it is the same
-   account. (The older "sign in with Google in the browser" activation is still on the website,
-   `/desktop/activate/<request>`, but the program no longer offers it.)
+2. **Activation, two ways.**
+   * **Sign in with Google** (the main button). The program opens
+     `magicpro.nacgenai.in/desktop/activate/<request>` in the customer's browser (`DESKTOP_ACCOUNT_URL`
+     on the desktop site). They sign in with Google, check that the code matches the program, and
+     either pick a subscription they already have or **buy one** there (Razorpay, the same account
+     as the hour packs). After paying, a key is made for their Google e-mail and this PC is activated
+     at once; the program picks it up within 2 seconds. Expired keys show a **Renew** button that
+     adds the plan's days to the same key, so the same PC keeps working.
+   * **Key + e-mail code** (for keys an admin gave out). The customer types the key and their
+     e-mail address and presses **E-mail me a code**. The website e-mails a 6-digit code (valid
+     10 minutes, 5 tries, at most one code per 30 s and five per hour per address). A code is only
+     sent for a valid key, or to an address that already owns a key, so the form can't be used to
+     send mail to strangers.
+
+   Either way it is the same account: a Google sign-in and an e-mail code for the same address are
+   one user. The program's **Renew** button opens `magicpro.nacgenai.in/desktop/subscribe`, the
+   same plans and the customer's keys with Renew buttons.
+
+   **Plans** are set on the admin page under **Desktop keys → Subscription plans** (name, days,
+   price, popular, on sale). They start as placeholders that are *not on sale*: nothing can be bought
+   until you set real prices and tick **On sale**. A purchase is applied once per order, from the
+   Checkout signature or Razorpay's webhook, whichever arrives first, so a customer who closes the
+   browser mid-payment still gets the key. Desktop orders show in the admin Payments list as
+   "Desktop subscription: …" and count in the revenue figures.
 3. **One PC, one account.** On first activation the key is tied to that e-mail address and that
    PC. Another PC gets "This key is already active on another PC", another address gets "already
    used by another e-mail address". **Move to new PC** on the admin page frees the PC (the same

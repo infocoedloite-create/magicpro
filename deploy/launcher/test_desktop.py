@@ -2,6 +2,7 @@
 sign-in, the desktop app's licence client and updater (desktop/), and the desktop gate in front of
 a stand-in studio. Run: python deploy/launcher/test_desktop.py"""
 import hashlib
+import hmac
 import http.server
 import json
 import os
@@ -57,7 +58,7 @@ PC_A = hw()
 PC_B = {**hw(**{p: hashlib.sha256(f"B-{p}".encode()).hexdigest() for p in L.PARTS}), "name": "OTHER-PC"}
 
 
-def build():
+def build(**extra):
     google = webauth.Google(CLIENT_ID, "gsecret", f"{SITE}/auth/callback", transport=httpx.MockTransport(fg.handler))
     rp = paymod.Razorpay("rzp_test_abc", "rsecret", "whsecret", transport=httpx.MockTransport(fr.handler))
     pool = P.Pool(FakeVast(time.time), P.Config(secret="poolsecret", image="", launcher_url=SITE), log=lambda *_: None)
@@ -65,7 +66,7 @@ def build():
                              google_client_secret="gsecret", admin_emails={"admin@example.com"})
     db = storemod.Store(storemod.MemoryBackend(), clock=clock)
     return main.create_app(settings, db, pool, google, rp,
-                           desktop={"private_key": LIC_KEY, "offline_hours": 72, "release_pubkey": REL_PUB, "mailer": MAIL})
+                           desktop={"private_key": LIC_KEY, "offline_hours": 72, "release_pubkey": REL_PUB, "mailer": MAIL, **extra})
 
 
 class FakeMail:
@@ -450,6 +451,106 @@ def test_email_code_login():
     c.email_start(key2, "priya@gmail.com")
     assert c.email_verify(MAIL.code("priya@gmail.com"))["active"]
     assert app.state.licenses.get(key2)["sub"] == "g-priya"
+
+
+def checkout_sig(order_id, payment_id):
+    return hmac.new(b"rsecret", f"{order_id}|{payment_id}".encode(), hashlib.sha256).hexdigest()
+
+
+def webhook(app, event, payment_id, order_id, amount):
+    raw = json.dumps({"event": event, "payload": {"payment": {"entity": {
+        "id": payment_id, "order_id": order_id, "amount": amount}}}}).encode()
+    return TestClient(app, base_url=SITE).post("/api/pay/webhook", content=raw, headers={
+        "x-razorpay-signature": hmac.new(b"whsecret", raw, hashlib.sha256).hexdigest()}).json()
+
+
+def test_google_signin_buy_and_renew():
+    app = build(account_url="https://main.example")
+    net = Net(app)
+    admin = browser(app, "adm", "admin@example.com")
+    ravi = browser(app, "g-ravi", "ravi@gmail.com")
+
+    # the app's "Sign in with Google": the link opens on the account site (Google sign-in and payments live there)
+    a = client(net, PC_A, "buy1")
+    r = a.activate("")
+    assert r["url"].startswith("https://main.example/desktop/activate/") and a.status()["pending"]["kind"] == "google"
+    lid = link_of(r["url"])
+
+    # placeholder plans start off sale: nothing can be bought until an admin sets real prices
+    pg = ravi.get(f"/desktop/activate/{lid}")
+    assert pg.status_code == 200 and "No subscription plans are on sale yet" in pg.text
+    assert ravi.post("/api/desktop/order", json={"plan": "m1"}).status_code == 400
+    assert ravi.post("/api/admin/desktop/plans", json={"plans": []}).status_code == 403
+    bad = admin.post("/api/admin/desktop/plans", json={"plans": [{"name": "x", "days": 0, "price_inr": 5}]})
+    assert bad.status_code == 400 and "days" in bad.json()["detail"]
+    saved = admin.post("/api/admin/desktop/plans", json={"plans": [
+        {"name": "1 month", "days": 30, "price_inr": 999, "on_sale": True},
+        {"name": "12 months", "days": 365, "price_inr": 7999, "on_sale": True, "popular": True},
+        {"name": "Old", "days": 7, "price_inr": 99, "on_sale": False}]}).json()["plans"]
+    ids = {p["name"]: p["id"] for p in saved}
+    assert admin.get("/api/admin/desktop/plans").json()["plans"] == saved
+    pg = ravi.get(f"/desktop/activate/{lid}")
+    assert "₹999" in pg.text and "₹7,999" in pg.text and ">Old<" not in pg.text
+    assert "have a subscription yet" in pg.text
+    assert ravi.post("/api/desktop/order", json={"plan": ids["Old"]}).status_code == 400          # not on sale
+
+    # buy: Razorpay order -> Checkout -> verified signature -> a key for ravi -> this PC activated
+    o = ravi.post("/api/desktop/order", json={"plan": ids["1 month"], "link_id": lid}).json()
+    assert o["amount"] == 99900 and o["key"] == "rzp_test_abc" and fr.orders[-1]["amount"] == 99900
+    assert ravi.post("/api/desktop/pay/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_d1",
+                                                      "razorpay_signature": "00"}).status_code == 400
+    v = ravi.post("/api/desktop/pay/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_d1",
+                                                   "razorpay_signature": checkout_sig(o["order_id"], "pay_d1")}).json()
+    key = v["key"]
+    assert L.KEY_RE.match(key) and not v["renewed"] and v["license"]["plan"] == "1 month"
+    lic = app.state.licenses.get(key)
+    assert lic["sub"] == "g-ravi" and lic["email_lock"] == "ravi@gmail.com" and lic["order_id"] == o["order_id"]
+    assert ravi.post("/api/desktop/approve", json={"link_id": lid, "key": key}).status_code == 200
+    st = a.poll()
+    assert st["active"] and st["email"] == "ravi@gmail.com" and st["days_left"] == 30
+
+    # the webhook for the same payment changes nothing (one key per order); the hours checkout refuses it
+    assert webhook(app, "payment.captured", "pay_d1", o["order_id"], 99900) == {"ok": True, "credited": False}
+    assert ravi.post("/api/pay/verify", json={"razorpay_order_id": o["order_id"], "razorpay_payment_id": "pay_d1",
+                                              "razorpay_signature": checkout_sig(o["order_id"], "pay_d1")}).status_code == 404
+    assert len(app.state.licenses.for_user("g-ravi")) == 1
+    assert app.state.store.get_user("g-ravi")["balance_s"] == 0                     # no hours credited by mistake
+
+    # a payment confirmed only by the webhook (the browser was closed) still makes the key
+    o2 = ravi.post("/api/desktop/order", json={"plan": ids["12 months"]}).json()
+    assert webhook(app, "order.paid", "pay_d2", o2["order_id"], 799900) == {"ok": True, "credited": True}
+    assert len(app.state.licenses.for_user("g-ravi")) == 2
+    assert webhook(app, "order.paid", "pay_dx", o2["order_id"], 100)["ok"] is False       # wrong amount refused
+
+    # renew: the days go onto the same key, so the same PC keeps working past the old end
+    T[0] += 25 * 86400
+    before = app.state.licenses.get(key)["expires"]
+    o3 = ravi.post("/api/desktop/order", json={"plan": ids["1 month"], "renew_key": key}).json()
+    v3 = ravi.post("/api/desktop/pay/verify", json={"razorpay_order_id": o3["order_id"], "razorpay_payment_id": "pay_d3",
+                                                    "razorpay_signature": checkout_sig(o3["order_id"], "pay_d3")}).json()
+    assert v3["renewed"] and v3["key"] == key
+    assert app.state.licenses.get(key)["expires"] == before + 30 * 86400
+    assert a.refresh()["days_left"] == 35
+    # an expired key renewed late counts from today
+    T[0] += 40 * 86400
+    assert not a.refresh()["active"]
+    o4 = ravi.post("/api/desktop/order", json={"plan": ids["1 month"], "renew_key": key}).json()
+    ravi.post("/api/desktop/pay/verify", json={"razorpay_order_id": o4["order_id"], "razorpay_payment_id": "pay_d4",
+                                               "razorpay_signature": checkout_sig(o4["order_id"], "pay_d4")})
+    a.st.pop("locked", None)
+    assert a.refresh()["active"] and a.status()["days_left"] == 30
+
+    # nobody renews or pays for someone else's key or order
+    mia = browser(app, "g-mia", "mia@gmail.com")
+    assert mia.post("/api/desktop/order", json={"plan": ids["1 month"], "renew_key": key}).status_code == 400
+    assert mia.post("/api/desktop/pay/verify", json={"razorpay_order_id": o3["order_id"], "razorpay_payment_id": "x",
+                                                     "razorpay_signature": checkout_sig(o3["order_id"], "x")}).status_code == 404
+    # the subscribe page (the app's Renew button) lists ravi's keys with Renew buttons and the plans
+    sub = ravi.get("/desktop/subscribe")
+    assert sub.status_code == 200 and key in sub.text and 'class="btn ghost renew"' in sub.text and "₹999" in sub.text
+    anon = TestClient(app, base_url=SITE).get("/desktop/subscribe", follow_redirects=False)
+    assert anon.headers["location"] == "/login?next=/desktop/subscribe"
+    assert "/desktop/subscribe" in TestClient(app, base_url=SITE).get("/download").text
 
 
 def test_gate():

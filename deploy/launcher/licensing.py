@@ -40,6 +40,8 @@ from fastapi import Body, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+import store as storemod
+
 KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"     # no 0/O, 1/I: easy to type from an e-mail
 KEY_RE = re.compile(r"^MPRO(-[A-HJ-NP-Z2-9]{5}){4}$")
 LINK_TTL = 600
@@ -448,6 +450,69 @@ class Licenses:
     def set_release(self, channel, manifest):
         self.b.run(lambda v: v.set("config", f"desktop_release_{channel}", {"manifest": manifest, "t": self.clock()}))
 
+    # ----- subscription plans, sold on the website through the same Razorpay account -----
+    def get_plans(self, on_sale_only=False):
+        cfg = self.b.run(lambda v: v.get("config", "desktop_plans"))
+        plans = (cfg or {}).get("plans")
+        if plans is None:
+            plans = default_plans()
+        return [p for p in plans if p.get("on_sale")] if on_sale_only else plans
+
+    def set_plans(self, plans):
+        if not isinstance(plans, list) or len(plans) > 20:
+            raise ValueError("Send a list of at most 20 plans.")
+        clean = [clean_plan(p) for p in plans]
+        if len({p["id"] for p in clean}) != len(clean):
+            raise ValueError("Two plans have the same id.")
+        self.b.run(lambda v: v.set("config", "desktop_plans", {"plans": clean, "t": self.clock()}))
+        return clean
+
+    def fulfil(self, order_id, payment_id, amount=None):
+        """A desktop order is paid (Checkout signature or Razorpay webhook, whichever comes first): make the
+        buyer's key, or add the days to the key being renewed. Applied once per order.
+        -> (applied_now, order)"""
+        t = self.clock()
+
+        def fn(v):
+            o = v.get("orders", order_id)
+            if not o or o.get("kind") != "desktop":
+                raise ValueError("Unknown order.")
+            if amount is not None and int(amount) != int(o["amount"]):
+                raise ValueError("Paid amount does not match the order.")
+            if o.get("license_key"):
+                return False, o
+            days = float(o["days"])
+            renew = o.get("renew_key") or ""
+            lic = v.get("licenses", renew) if renew else None
+            if lic and lic.get("sub") == o["sub"] and not lic.get("revoked"):
+                key = renew
+                if lic.get("expires"):
+                    lic["expires"] = max(float(lic["expires"]), t) + days * 86400
+                else:
+                    lic["days"] = float(lic["days"]) + days
+                _event(lic, t, "renewed", f"+{days:g} days, order {order_id}")
+            else:
+                key = new_key()
+                while v.get("licenses", key):
+                    key = new_key()
+                lic = {"key": key, "days": days, "plan": o.get("plan_name", ""), "note": f"bought, order {order_id}",
+                       "email_lock": o["email"], "created": t, "created_by": "purchase", "sub": o["sub"],
+                       "email": o["email"], "name": o.get("name", ""), "activated": None, "expires": None,
+                       "revoked": False, "machine": None, "moves": 0, "last_seen": None, "events": [],
+                       "order_id": order_id}
+                _event(lic, t, "bought", f"order {order_id}")
+            v.set("licenses", key, lic)
+            day = storemod.day_key(t)
+            st = v.get("stats", day) or {"day": day}
+            field = "revenue_live_paise" if o.get("live") else "revenue_test_paise"
+            st[field] = st.get(field, 0) + int(o["amount"])
+            st["desktop_sold"] = st.get("desktop_sold", 0) + 1
+            v.set("stats", day, st)
+            o.update(status="paid", payment_id=payment_id, paid_t=t, license_key=key)
+            v.set("orders", order_id, o)
+            return True, o
+        return self.b.run(fn)
+
 
 class Mailer:
     """Sends the sign-in codes over SMTP: works with Brevo, SendGrid, Resend, Zoho, Amazon SES or a
@@ -523,6 +588,43 @@ def check_manifest(m) -> dict:
     return m
 
 
+def default_plans():
+    """DESKTOP_PLANS='[{"id":"m1","name":"1 month","days":30,"price_inr":999,"on_sale":true}, ...]'.
+    The built-in ones are placeholders and start NOT on sale: set real prices on the admin page first."""
+    default = [{"id": "m1", "name": "1 month", "days": 30, "price_inr": 999, "on_sale": False, "popular": False},
+               {"id": "m12", "name": "12 months", "days": 365, "price_inr": 7999, "on_sale": False, "popular": True}]
+    try:
+        plans = json.loads(os.environ.get("DESKTOP_PLANS", "")) or default
+    except ValueError:
+        plans = default
+    out = []
+    for p in plans:
+        try:
+            out.append(clean_plan(p))
+        except ValueError:
+            pass
+    return out
+
+
+def clean_plan(p) -> dict:
+    if not isinstance(p, dict):
+        raise ValueError("A plan must be an object.")
+    name = str(p.get("name", "")).strip()[:40]
+    if not name:
+        raise ValueError("Every plan needs a name.")
+    pid = re.sub(r"[^a-z0-9-]", "", str(p.get("id") or name).lower().replace(" ", "-"))[:20] or secrets.token_hex(3)
+    try:
+        days, price = float(p.get("days", 0)), float(p.get("price_inr", 0))
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{name}: days and price must be numbers.") from e
+    if not 1 <= days <= 3660:
+        raise ValueError(f"{name}: days must be between 1 and 3660.")
+    if not 1 <= price <= 1_000_000:
+        raise ValueError(f"{name}: the price must be between ₹1 and ₹10,00,000.")
+    return {"id": pid, "name": name, "days": days, "price_inr": round(price, 2), "on_sale": bool(p.get("on_sale")),
+            "popular": bool(p.get("popular"))}
+
+
 def lic_view(lic, now, admin=False):
     m = lic.get("machine") or {}
     exp = lic.get("expires")
@@ -541,8 +643,14 @@ def lic_view(lic, now, admin=False):
 
 # ---------------- routes ----------------
 def attach(app, *, db, settings, current, need_user, need_admin, page, private_key=None, offline_hours=None,
-           release_pubkey=None, mailer=None):
-    """Adds the desktop routes to the website. Keys come from the environment unless given (tests)."""
+           release_pubkey=None, mailer=None, razorpay=None, account_url=None):
+    """Adds the desktop routes to the website. Keys come from the environment unless given (tests).
+
+    account_url (DESKTOP_ACCOUNT_URL): the site where people sign in with Google, buy and pick a
+    subscription when the app sends them to the browser. The desktop site sets it to the main site,
+    https://magicpro.nacgenai.in, so Google sign-in and payments happen in one place."""
+    rp = razorpay
+    account = (account_url or os.environ.get("DESKTOP_ACCOUNT_URL", "") or settings.site_url).rstrip("/")
     if private_key is None and os.environ.get("DESKTOP_LICENSE_KEY", "").strip():
         private_key = load_private(os.environ["DESKTOP_LICENSE_KEY"])
     if offline_hours is None:
@@ -570,7 +678,7 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
             out = await run_in_threadpool(L.start_link, key, machine, body.get("app_version", ""))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        return {**out, "url": f"{settings.site_url}/desktop/activate/{out['link_id']}"}
+        return {**out, "url": f"{account}/desktop/activate/{out['link_id']}"}
 
     @app.post("/api/desktop/email/start")
     async def email_start(body: dict = Body(...)):
@@ -614,17 +722,77 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
         m = L.get_release(channel if channel in CHANNELS else "stable")
         return m or {}
 
-    # ----- the activation page the app opens in the browser -----
+    # ----- the pages the app opens in the browser: sign in with Google, buy, pick, activate -----
+    def account_page(request, u, link=None, link_id=""):
+        t = L.clock()
+        mine_ = [lic_view(x, t) | {"id": x["key"]} for x in L.for_user(u["sub"])]
+        lic = L.get(link["key"]) if link and link.get("key") else None
+        return page("desktop_activate.html", request, link=link, link_id=link_id, mode="activate" if link_id else "subscribe",
+                    lic=lic_view(lic, t) if lic else None, own=mine_,
+                    usable=[k for k in mine_ if k["state"] not in ("revoked", "expired")],
+                    plans=L.get_plans(on_sale_only=True), pay_problem=(rp.problem() if rp else "Payments are not set up."),
+                    razorpay=bool(rp and not rp.problem()))
+
     @app.get("/desktop/activate/{link_id}", response_class=HTMLResponse)
     def activate_page(request: Request, link_id: str):
         u = current(request)
         if not u:
             return RedirectResponse(f"/login?next=/desktop/activate/{link_id}", 303)
-        link = L.get_link(link_id)
-        lic = L.get(link["key"]) if link and link.get("key") else None
-        own = [lic_view(x, L.clock()) | {"id": x["key"]} for x in L.for_user(u["sub"])] if link and not link.get("key") else []
-        return page("desktop_activate.html", request, link=link, lic=lic_view(lic, L.clock()) if lic else None, own=own,
-                    link_id=link_id)
+        return account_page(request, u, L.get_link(link_id), link_id)
+
+    @app.get("/desktop/subscribe", response_class=HTMLResponse)
+    def subscribe_page(request: Request):
+        """Buy or renew a desktop subscription (the app's Renew button opens this)."""
+        u = current(request)
+        if not u:
+            return RedirectResponse("/login?next=/desktop/subscribe", 303)
+        return account_page(request, u)
+
+    @app.post("/api/desktop/order")
+    async def desktop_order(request: Request, body: dict = Body(...)):
+        u = await run_in_threadpool(need_user, request)
+        if rp is None or rp.problem():
+            raise HTTPException(503, (rp.problem() if rp else "") or "Payments are not set up on this website.")
+        plans = await run_in_threadpool(L.get_plans, True)
+        plan = next((p for p in plans if p["id"] == body.get("plan")), None)
+        if not plan:
+            raise HTTPException(400, "That plan is not on sale.")
+        renew = clean_key(body.get("renew_key", ""))
+        if renew:
+            lic = await run_in_threadpool(L.get, renew)
+            if not lic or lic.get("sub") != u["sub"] or lic.get("revoked"):
+                raise HTTPException(400, "You can only renew a subscription key of your own.")
+        amount = int(round(float(plan["price_inr"]) * 100))
+        receipt = f"mpd-{secrets.token_hex(8)}"
+        try:
+            o = await rp.create_order(amount, receipt, {"sub": u["sub"], "desktop_plan": plan["id"]})
+        except RuntimeError as e:
+            raise HTTPException(502, str(e)) from e
+        # the order keeps its own copy of the plan: editing plans later never changes what was bought
+        label = f"Desktop {'renewal' if renew else 'subscription'}: {plan['name']}"
+        await run_in_threadpool(db.create_order, {
+            "order_id": o["id"], "kind": "desktop", "sub": u["sub"], "email": u["email"].lower(), "name": u.get("name", ""),
+            "plan": plan["id"], "plan_name": plan["name"], "days": plan["days"], "pack_label": label, "amount": amount,
+            "receipt": receipt, "live": rp.live, "renew_key": renew, "link_id": str(body.get("link_id", ""))[:40]})
+        return {"order_id": o["id"], "amount": amount, "currency": "INR", "key": rp.key_id, "name": settings.brand,
+                "description": f"Magic Pro Desktop, {plan['name']}", "email": u["email"], "user_name": u.get("name", "")}
+
+    @app.post("/api/desktop/pay/verify")
+    def desktop_pay_verify(request: Request, body: dict = Body(...)):
+        u = need_user(request, allow_blocked=True)
+        oid, pid, sig = (str(body.get(k, "")) for k in ("razorpay_order_id", "razorpay_payment_id", "razorpay_signature"))
+        o = db.get_order(oid)
+        if not o or o.get("kind") != "desktop" or o["sub"] != u["sub"]:
+            raise HTTPException(404, "Unknown order.")
+        if not (rp and rp.checkout_ok(oid, pid, sig)):
+            raise HTTPException(400, "The payment could not be verified. If money left your account, your subscription "
+                                     "appears here as soon as Razorpay confirms it.")
+        try:
+            _, o = L.fulfil(oid, pid)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        lic = L.get(o["license_key"])
+        return {"ok": True, "key": o["license_key"], "renewed": bool(o.get("renew_key")), "license": lic_view(lic, L.clock())}
 
     @app.post("/api/desktop/approve")
     async def approve(request: Request, body: dict = Body(...)):
@@ -654,7 +822,8 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
     def download(request: Request):
         u = current(request)
         mine_ = [lic_view(x, L.clock()) for x in L.for_user(u["sub"])] if u else []
-        return page("download.html", request, release=L.get_release("stable"), mine=mine_)
+        return page("download.html", request, release=L.get_release("stable"), mine=mine_,
+                    subscribe_url=f"{account}/desktop/subscribe")
 
     # ----- admin -----
     @app.get("/api/admin/desktop/keys")
@@ -685,6 +854,22 @@ def attach(app, *, db, settings, current, need_user, need_admin, page, private_k
             raise HTTPException(400, str(e)) from e
         db.audit(a["email"], f"desktop_key_{action}", key, body.get("days", ""))
         return {"license": lic_view(lic, L.clock(), admin=True)}
+
+    @app.get("/api/admin/desktop/plans")
+    def admin_plans(request: Request):
+        need_admin(request)
+        return {"plans": L.get_plans(), "pay_problem": rp.problem() if rp else "Payments are not set up."}
+
+    @app.post("/api/admin/desktop/plans")
+    def admin_set_plans(request: Request, body: dict = Body(...)):
+        a = need_admin(request)
+        try:
+            plans = L.set_plans(body.get("plans"))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        db.audit(a["email"], "desktop_plans", "", ", ".join(f"{p['name']} {p['days']:g}d ₹{p['price_inr']:g}"
+                                                           f"{'' if p['on_sale'] else ' (off)'}" for p in plans))
+        return {"plans": plans}
 
     @app.get("/api/admin/desktop/release")
     def admin_release(request: Request):

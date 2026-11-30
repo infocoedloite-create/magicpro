@@ -36,7 +36,7 @@ def _json(p: Path) -> dict:
         return {}
 
 
-CONFIG = {"server": "https://magicpro-desk.nacgenai.in", "buy_url": "https://magicpro.nacgenai.in",
+CONFIG = {"server": "https://magicpro-desk.nacgenai.in", "buy_url": "https://magicpro.nacgenai.in/desktop/subscribe",
           "channel": "stable", "license_pubkey": "", "release_pubkey": "",
           **_json(ROOT / "desktop" / "desktop.json")}
 # the licence server may be pointed elsewhere for testing; the public keys can't be (a licence or

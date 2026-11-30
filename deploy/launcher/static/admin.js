@@ -259,6 +259,39 @@
       + (rel.pubkey_set ? "" : " · DESKTOP_RELEASE_PUBKEY isn't set, so signatures aren't checked here (the app always checks them).");
   }
   $("#dk-search").addEventListener("submit", (e) => { e.preventDefault(); loadDesktop().catch((err) => msg(err.message, "bad")); });
+
+  // ---- desktop subscription plans (sold on /desktop/subscribe and the activation page) ----
+  const planRow = (p = { name: "", days: 30, price_inr: 999, popular: false, on_sale: false }) => {
+    const input = (name, type, value, attrs = {}) => Object.assign(el("input", { name, type }), type === "checkbox" ? { checked: !!value } : { value }, attrs);
+    const tr = el("tr", {},
+      td(input("name", "text", p.name, { maxLength: 40, required: true })),
+      td(input("days", "number", p.days, { min: 1, max: 3660, step: 1 })),
+      td(input("price_inr", "number", p.price_inr, { min: 1, step: 1 })),
+      td(input("popular", "checkbox", p.popular)),
+      td(input("on_sale", "checkbox", p.on_sale)),
+      td(btn("Remove", "ghost", async () => tr.remove())));
+    tr.dataset.id = p.id || "";
+    return tr;
+  };
+  async function loadPlans() {
+    const { plans, pay_problem } = await call("/api/admin/desktop/plans");
+    $("#dp-rows").replaceChildren(...plans.map((p) => planRow(p)));
+    if (pay_problem) $("#dp-note").textContent += ` Payments: ${pay_problem}`;
+  }
+  $("#dp-add").addEventListener("click", () => $("#dp-rows").append(planRow()));
+  $("#dp-save").addEventListener("click", async () => {
+    const plans = [...$("#dp-rows").children].map((tr) => {
+      const v = (n) => tr.querySelector(`[name="${n}"]`);
+      return { id: tr.dataset.id || undefined, name: v("name").value, days: Number(v("days").value),
+               price_inr: Number(v("price_inr").value), popular: v("popular").checked, on_sale: v("on_sale").checked };
+    });
+    try {
+      const r = await call("/api/admin/desktop/plans", { plans });
+      $("#dp-rows").replaceChildren(...r.plans.map((p) => planRow(p)));
+      msg(`Saved ${r.plans.length} plan(s); ${r.plans.filter((p) => p.on_sale).length} on sale.`);
+      loadAudit();
+    } catch (e) { msg(e.message, "bad"); }
+  });
   $("#dk-make").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -282,7 +315,7 @@
     $("#audit-rows").replaceChildren(...audit.map((a) => el("tr", {}, td(when(a.t)), td(a.admin), td(a.action), td(a.target), td(a.detail))));
   }
 
-  const all = [loadOverview, loadUsers, loadPackages, loadLimits, loadInvites, loadPool, loadDesktop, loadAudit];
+  const all = [loadOverview, loadUsers, loadPackages, loadLimits, loadInvites, loadPool, loadDesktop, loadPlans, loadAudit];
   Promise.all(all.map((f) => f().catch((e) => msg(e.message, "bad"))));
   setInterval(() => { loadOverview().catch(() => {}); loadPool(); }, 15000);
   document.addEventListener("click", (e) => { if (e.target.closest("button")) setTimeout(loadAudit, 400); });

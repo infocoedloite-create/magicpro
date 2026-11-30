@@ -1,47 +1,89 @@
 {% extends "base.html" %}
-{% block title %}Activate Magic Pro Desktop · {{ S.brand }}{% endblock %}
-{% block navlinks %}<a href="/download">Desktop app</a><a href="/app">Account</a>{% endblock %}
+{% block title %}{% if mode == "activate" %}Activate Magic Pro Desktop{% else %}Magic Pro Desktop subscription{% endif %} · {{ S.brand }}{% endblock %}
+{% block navlinks %}<a href="{{ S.desktop_url }}">Desktop app</a><a href="/app">Account</a>{% endblock %}
 {% block main %}
 <section class="page">
-  <div class="wrap stack" style="max-width:640px">
-    <div class="page-head"><h1>Activate Magic Pro Desktop</h1></div>
-    {% if not link %}
+  <div class="wrap stack" style="max-width:760px" id="desk" data-link="{{ link_id }}" data-mode="{{ mode }}">
+    <div class="page-head"><h1>{% if mode == "activate" %}Activate Magic Pro Desktop{% else %}Magic Pro Desktop subscription{% endif %}</h1></div>
+
+    {% if mode == "activate" and not link %}
       <div class="box stack">
         <p class="notice bad">This activation request has expired or was already used.</p>
-        <p class="muted">Go back to Magic Pro on your PC and press <b>Activate</b> again. Each request is valid for 10 minutes.</p>
+        <p class="muted">Go back to Magic Pro on your PC and press <b>Sign in with Google</b> again. Each request is valid for 10 minutes.</p>
       </div>
     {% else %}
-      <div class="box stack" id="activate" data-link="{{ link_id }}">
+
+    {% if mode == "activate" %}
+      <div class="box stack" id="activate">
         <p>Signed in as <b>{{ user.email }}</b>. Check that this code matches the one Magic Pro shows on your PC:</p>
         <p style="font:800 32px/1.2 var(--font);letter-spacing:.12em;font-variant-numeric:tabular-nums">{{ link.code[:4] }}-{{ link.code[4:] }}</p>
-        <dl class="small" style="display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:0">
-          <dt class="muted">PC</dt><dd style="margin:0">{{ link.machine.name }}{% if link.machine.gpu %} · {{ link.machine.gpu }}{% endif %}</dd>
-          {% if lic %}
-          <dt class="muted">Subscription key</dt><dd style="margin:0">{{ lic.key }} · {{ lic.plan }}</dd>
-          <dt class="muted">Status</dt><dd style="margin:0">{% if lic.expires %}{{ lic.days_left }} days left{% else %}starts today, {{ lic.days|int }} days{% endif %}{% if lic.pc %} · active on {{ lic.pc }}{% endif %}</dd>
-          {% endif %}
-        </dl>
-        {% if not link.key %}
-          {% if own %}
-            <fieldset class="stack" style="border:0;padding:0;margin:0">
-              <legend class="small muted">Use one of your keys</legend>
-              {% for k in own %}
-              <label class="small"><input type="radio" name="own" value="{{ k.id }}" {% if loop.first %}checked{% endif %}> {{ k.key }} · {{ k.plan }} · {{ k.state }}{% if k.pc %} on {{ k.pc }}{% endif %}{% if k.days_left is not none %} · {{ k.days_left }} days left{% endif %}</label>
-              {% endfor %}
-              <label class="small"><input type="radio" name="own" value=""> A new key:</label>
-            </fieldset>
-          {% endif %}
-          <label>Subscription key<input id="key" autocomplete="off" spellcheck="false" placeholder="MPRO-XXXXX-XXXXX-XXXXX-XXXXX" maxlength="40"></label>
+        <p class="small muted">PC: <b>{{ link.machine.name }}</b>{% if link.machine.gpu %} · {{ link.machine.gpu }}{% endif %}</p>
+
+        {% if lic %}
+          <p class="small">Subscription key <b>{{ lic.key }}</b> · {{ lic.plan }} · {% if lic.expires %}{{ lic.days_left }} days left{% else %}starts today, {{ lic.days|int }} days{% endif %}</p>
+        {% elif usable %}
+          <fieldset class="stack" style="border:0;padding:0;margin:0">
+            <legend class="small muted">Activate this PC with</legend>
+            {% for k in usable %}
+            <label class="small"><input type="radio" name="own" value="{{ k.id }}" {% if loop.first %}checked{% endif %}> {{ k.key }} · {{ k.plan }} · {{ k.state }}{% if k.pc %} on {{ k.pc }}{% endif %}{% if k.days_left is not none %} · {{ k.days_left }} days left{% endif %}</label>
+            {% endfor %}
+          </fieldset>
+        {% else %}
+          <p class="notice">You don't have a subscription yet. Choose a plan below: after paying, this PC is activated straight away.</p>
         {% endif %}
-        <p class="small muted">One key works on one PC. After activation this key can't be used on another PC.</p>
+
+        {% if not lic %}
+          <details class="small"><summary>I have a subscription key</summary>
+            <label style="margin-top:8px">Subscription key<input id="key" autocomplete="off" spellcheck="false" placeholder="MPRO-XXXXX-XXXXX-XXXXX-XXXXX" maxlength="40"></label>
+          </details>
+        {% endif %}
+        <p class="small muted">One subscription works on one PC.</p>
         <div class="form-row">
-          <button class="btn primary big" id="go" type="button">Activate on this PC</button>
+          <button class="btn primary big" id="go" type="button" {% if not lic and not usable %}data-needs-key="1"{% endif %}>Activate on this PC</button>
           <button class="btn ghost" id="deny" type="button">This isn't me</button>
         </div>
         <p class="notice" id="msg" role="status" hidden></p>
       </div>
     {% endif %}
+
+    {% if own %}
+      <div class="box stack" id="mine">
+        <h2>Your subscriptions</h2>
+        <div class="table-scroll"><table><thead><tr><th>Key</th><th>Plan</th><th>Status</th><th>PC</th><th>Days left</th><th></th></tr></thead><tbody>
+          {% for k in own %}
+          <tr><td><code>{{ k.id }}</code></td><td>{{ k.plan }}</td><td>{{ k.state }}</td><td>{{ k.pc or "–" }}</td>
+            <td>{{ k.days_left if k.days_left is not none else "starts on activation" }}</td>
+            <td>{% if k.state != "revoked" and plans %}<button class="btn ghost renew" type="button" data-key="{{ k.id }}">Renew</button>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody></table></div>
+        <p class="small muted">Renewing adds the plan's days to that key, so the same PC keeps working.</p>
+      </div>
+    {% endif %}
+
+    <div class="box stack" id="buy">
+      <h2>{% if own %}Buy or renew{% else %}Buy a subscription{% endif %}</h2>
+      <p class="notice" id="renewing" hidden></p>
+      {% if test_mode and razorpay %}<p class="notice test">Test mode: payments use Razorpay's test cards and UPI ids. No real money moves.</p>{% endif %}
+      {% if not plans %}
+        <p class="muted">No subscription plans are on sale yet. Please check back soon.</p>
+      {% elif not razorpay %}
+        <p class="notice">Payments aren't available right now ({{ pay_problem }}). Please try again later.</p>
+      {% else %}
+        <div class="kpis">
+          {% for p in plans %}
+          <div class="kpi">
+            <span class="muted small">{{ p.name }}{% if p.popular %} · popular{% endif %}</span>
+            <b>{{ p.price_inr|inr }}</b>
+            <span class="muted small">{{ p.days|int }} days on one PC</span>
+            <button class="btn primary buy" type="button" data-plan="{{ p.id }}" style="margin-top:8px">Buy</button>
+          </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+      <p class="notice" id="pay-msg" role="status" hidden></p>
+    </div>
+    {% endif %}
   </div>
 </section>
 {% endblock %}
-{% block scripts %}<script src="/static/desktop.js" defer></script>{% endblock %}
+{% block scripts %}{% if razorpay %}<script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>{% endif %}<script src="/static/desktop.js" defer></script>{% endblock %}

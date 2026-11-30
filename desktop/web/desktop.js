@@ -1,8 +1,8 @@
 // Magic Pro Desktop: activation, first-run setup and updates (served by desktop/gate.py).
 (() => {
   const $ = (s) => document.querySelector(s);
-  const views = ["activate", "pending", "checking", "locked", "setup", "update", "error"];
-  let st = null, autoStarted = false, lastEmail = "", lastKey = "";
+  const views = ["activate", "pending", "browser", "checking", "locked", "setup", "update", "error"];
+  let st = null, autoStarted = false, lastEmail = "", lastKey = "", polling = null;
 
   async function api(path, body) {
     const get = path.endsWith("/status");     // everything else is a POST, with the header other websites can't send
@@ -56,6 +56,13 @@
     upd.textContent = U.state === "available" ? `Update to ${U.latest} (${mb(U.size)})` : U.state === "downloading" ? `Downloading ${Math.round(U.progress * 100)}%` : "Installing…";
 
     if (L.state === "unconfigured") { show("error"); $("#error-msg").textContent = "This copy of Magic Pro was built without its licence key. Please download the official installer."; return; }
+    if (L.state === "pending" && L.pending.kind === "google") {
+      show("browser");
+      $("#link-code").textContent = L.pending.code || "";
+      startPolling();
+      return;
+    }
+    stopPolling();
     if (L.state === "pending") {
       const first = $("#v-pending").hidden;
       show("pending");
@@ -108,6 +115,17 @@
     if (S.state === "idle" && !autoStarted) { autoStarted = true; api("/desktop/api/setup/start", {}).catch((e) => msg(e.message, "bad")); }
   }
 
+  function startPolling() {
+    if (polling) return;
+    polling = setInterval(async () => {
+      try {
+        const L = await api("/desktop/api/poll");
+        if (L.state !== "pending") { stopPolling(); refresh(); }
+      } catch (e) { msg(e.message, "bad"); }
+    }, 2000);
+  }
+  function stopPolling() { clearInterval(polling); polling = null; }
+
   async function refresh() {
     try { render(await api("/desktop/api/status")); } catch (e) { show("error"); $("#error-msg").textContent = e.message; }
   }
@@ -126,6 +144,10 @@
   });
   $("#b-resend").addEventListener("click", () => busy($("#b-resend"), async () => { await sendCode(); msg("A new code is on its way.", "good"); }));
   $("#b-cancel").addEventListener("click", () => busy($("#b-cancel"), () => api("/desktop/api/cancel", {})));
+  // Sign in with Google: the website does the sign-in, the purchase and the activation; this window waits
+  $("#b-google").addEventListener("click", () => busy($("#b-google"), () => api("/desktop/api/activate", { key: $("#key").value.trim() })));
+  $("#b-reopen").addEventListener("click", () => api("/desktop/api/open-activation", {}).catch(() => {}));
+  $("#b-cancel2").addEventListener("click", () => busy($("#b-cancel2"), () => api("/desktop/api/cancel", {})));
   $("#b-renew").addEventListener("click", () => api("/desktop/api/renew", {}));
   $("#b-recheck").addEventListener("click", () => busy($("#b-recheck"), async () => { const L = await api("/desktop/api/check", {}); if (L.message && !L.active) msg(L.message, "bad"); }));
   $("#b-other").addEventListener("click", () => busy($("#b-other"), () => api("/desktop/api/signout", {})));

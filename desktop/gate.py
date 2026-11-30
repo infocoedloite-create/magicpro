@@ -226,6 +226,22 @@ class Gate:
             except Refused as e:
                 raise HTTPException(400, e.detail) from e
 
+        @p.post("/desktop/api/activate")
+        def activate(body: dict = Body(default={})):
+            """Sign in with Google: open the website in the normal browser; poll() picks up the licence."""
+            if not lic.pubkey:
+                raise HTTPException(400, "This copy of Magic Pro has no licence key built in. Rebuild it (docs/desktop.md).")
+            r = call(lic.activate, str(body.get("key", "")).strip())
+            webbrowser.open(r["url"])
+            return r
+
+        @p.post("/desktop/api/open-activation")
+        def reopen():
+            st = lic.status()
+            if st.get("pending") and st["pending"].get("url"):
+                webbrowser.open(st["pending"]["url"])
+            return {"ok": True}
+
         @p.post("/desktop/api/email/start")
         def email_start(body: dict = Body(default={})):
             if not lic.pubkey:
@@ -267,7 +283,7 @@ class Gate:
         @p.post("/desktop/api/renew")
         def renew():
             # buying / renewing a subscription goes through the payment site (magicpro.nacgenai.in)
-            webbrowser.open(paths.CONFIG.get("buy_url") or paths.CONFIG["server"])
+            webbrowser.open(paths.CONFIG.get("buy_url") or f"{paths.CONFIG['server']}/download")
             return {"ok": True}
 
         @p.post("/desktop/api/setup/start")

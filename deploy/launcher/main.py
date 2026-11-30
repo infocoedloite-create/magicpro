@@ -387,7 +387,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
         u = need_user(request, allow_blocked=True)
         oid, pid, sig = (str(body.get(k, "")) for k in ("razorpay_order_id", "razorpay_payment_id", "razorpay_signature"))
         o = db.get_order(oid)
-        if not o or o["sub"] != u["sub"]:
+        if not o or o["sub"] != u["sub"] or o.get("kind") == "desktop":   # desktop orders: /api/desktop/pay/verify
             raise HTTPException(404, "Unknown order.")
         if not rp.checkout_ok(oid, pid, sig):
             raise HTTPException(400, "The payment could not be verified. If money left your account, it will be credited once Razorpay confirms it.")
@@ -404,8 +404,15 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
             return {"ok": True, "ignored": ev.get("event")}
         pay = ((ev.get("payload") or {}).get("payment") or {}).get("entity") or {}
         oid = pay.get("order_id") or (((ev.get("payload") or {}).get("order") or {}).get("entity") or {}).get("id")
-        if not oid or not await run_in_threadpool(db.get_order, oid):
+        order = await run_in_threadpool(db.get_order, oid) if oid else None
+        if not order:
             return {"ok": True, "ignored": "unknown order"}          # not ours: acknowledge so Razorpay stops retrying
+        if order.get("kind") == "desktop":                           # a desktop subscription: make or renew the key
+            try:
+                applied, _ = await run_in_threadpool(app.state.licenses.fulfil, oid, pay.get("id", ""), pay.get("amount"))
+            except ValueError as e:
+                return JSONResponse({"ok": False, "error": str(e)}, 400)
+            return {"ok": True, "credited": applied}
         try:
             applied, _ = await run_in_threadpool(db.pay_order, oid, pay.get("id", ""), pay.get("amount"))
         except storemod.StoreError as e:
@@ -713,7 +720,7 @@ def create_app(settings=None, store=None, pool=None, google=None, razorpay=None,
 
     # ---------------- Magic Pro Desktop: subscription keys, one PC per key, updates (licensing.py) ----------------
     licensing.attach(app, db=db, settings=S, current=current, need_user=need_user, need_admin=need_admin, page=page,
-                      **(desktop or {}))
+                      razorpay=rp, **(desktop or {}))
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):

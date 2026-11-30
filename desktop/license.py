@@ -214,7 +214,7 @@ class LicenseClient:
         m = self._need_machine()
         r = self.http("POST", f"{self.server}/api/desktop/link", {"key": key, "machine": m, "app_version": VERSION})
         with self.lock:
-            self.pending = {**r, "exp": self.clock() + float(r.get("expires_in", 600))}
+            self.pending = {**r, "kind": "google", "exp": self.clock() + float(r.get("expires_in", 600))}
             self.message = ""
             if key:
                 self.st["key_typed"] = key
