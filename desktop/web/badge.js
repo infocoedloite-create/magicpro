@@ -1,6 +1,8 @@
 // Added to the studio page by desktop/gate.py: a licence/update chip in the top bar, and the
 // app-window lifecycle (the app quits when its window closes). The studio itself is unchanged.
 (() => {
+  // in the native window the title bar (titlebar.js) shows version/update and owns the lifecycle
+  if (window.chrome && window.chrome.webview) return;
   const chip = Object.assign(document.createElement("a"), { className: "dk-chip", href: "/desktop/?stay=1", title: "Licence and updates" });
   const dot = Object.assign(document.createElement("span"), { className: "dot" });
   const text = document.createElement("span");

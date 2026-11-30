@@ -103,14 +103,30 @@ if ($WithRuntime) {
 Write-Host '== program files'
 Invoke-Py (Join-Path $Root 'desktop\build\stage.py') $Out --mode $Protect --python (Join-Path $PyDir 'python.exe')
 
-# 6. icon + MagicPro.exe (C# compiler that ships with Windows)
+# 6. WebView2 assemblies (the native window host uses them); cached between builds
+$WebView2Version = '1.0.2792.45'
+$wvDir = Join-Path $Cache "webview2-$WebView2Version"
+if (-not (Test-Path (Join-Path $wvDir 'lib\net462\Microsoft.Web.WebView2.Core.dll'))) {
+  Write-Host "== downloading Microsoft.Web.WebView2 $WebView2Version (nuget.org)"
+  $nupkg = Join-Path $Cache "webview2-$WebView2Version.zip"
+  if (-not (Test-Path $nupkg)) { Invoke-WebRequest "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/$WebView2Version" -OutFile $nupkg -UseBasicParsing }
+  if (Test-Path $wvDir) { Remove-Item -Recurse -Force $wvDir }
+  Expand-Archive $nupkg -DestinationPath $wvDir -Force
+}
+$wvCore = Join-Path $wvDir 'lib\net462\Microsoft.Web.WebView2.Core.dll'
+$wvForms = Join-Path $wvDir 'lib\net462\Microsoft.Web.WebView2.WinForms.dll'
+$wvLoader = Join-Path $wvDir 'runtimes\win-x64\native\WebView2Loader.dll'
+Copy-Item $wvCore, $wvForms, $wvLoader $Out -Force      # shipped next to MagicPro.exe
+
+# 7. icon + MagicPro.exe (the C# compiler that ships with Windows; x64 to match WebView2Loader)
 # the app logo (desktop/build/magicpro.ico), used for MagicPro.exe, the installer, the shortcuts and
-# the uninstall entry; desktop/build/make_logo.py regenerates it from desktop/build/logo.png
+# the uninstall entry; desktop/build/make_icon.py regenerates it from desktop/build/logo.png
 $Ico = Join-Path $Root 'desktop\build\magicpro.ico'
 if (-not (Test-Path $Ico)) { throw "desktop\build\magicpro.ico is missing. Run: py -3.12 desktop\build\make_icon.py `"$Ico`"" }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-Invoke-Checked $csc /nologo /target:winexe /optimize+ "/out:$(Join-Path $Out 'MagicPro.exe')" "/win32icon:$Ico" `
-  /reference:System.Windows.Forms.dll /reference:System.Core.dll (Join-Path $Root 'desktop\build\launcher.cs')
+Invoke-Checked $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$(Join-Path $Out 'MagicPro.exe')" "/win32icon:$Ico" `
+  /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
+  "/reference:$wvCore" "/reference:$wvForms" (Join-Path $Root 'desktop\build\host.cs')
 
 # 7. smoke test: the activation screen's modules load with the embedded Python
 Write-Host '== smoke test'

@@ -1,11 +1,15 @@
-"""Start Magic Pro Desktop: `MagicPro.exe` runs `python\\pythonw.exe -m desktop`.
+"""Start Magic Pro Desktop.
 
-    python -m desktop               the app (server + window)
-    python -m desktop --no-window   server only, for development (http://127.0.0.1:7860)
-    python -m desktop --port 7861
+    python -m desktop --server-only --port N   the native window host (MagicPro.exe) runs this: the
+                                               server only; the host owns the window, the tray, the
+                                               single-instance lock and quitting.
+    python -m desktop               dev: server + a browser app-window, python owns the lifecycle.
+    python -m desktop --no-window   dev: server only, open http://127.0.0.1:7860 yourself.
 
-One copy runs at a time (a second start just opens the window again). The app quits when its
-window is closed: the window's pages say goodbye on close and send a heartbeat while open.
+In the installed app MagicPro.exe (desktop/build/host.cs) is the real window: a frameless WebView2
+window with the HTML title bar (version, Update, minimise, minimise-to-tray, maximise, close) and a
+system-tray icon. It holds the "MagicProDesktop" mutex the installer waits on, starts this server
+with --server-only, and kills it on exit.
 """
 import argparse
 import os
@@ -77,22 +81,25 @@ def _wait_up(port, timeout=60):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="magicpro")
     ap.add_argument("--no-window", action="store_true")
+    ap.add_argument("--server-only", action="store_true", help="the native host owns the window and lifecycle")
     ap.add_argument("--port", type=int, default=int(os.environ.get("MAGIC_PORT", "7860")))
     a = ap.parse_args(argv)
 
     paths.setup_env()
     _log_to_file()
-    from . import window
+    window = None
+    if not a.server_only:
+        from . import window     # noqa: F811  the browser app-window (dev / fallback)
+        if not _single_instance():
+            try:
+                port = int(paths.PORT_FILE.read_text())
+                window.open_window(f"http://127.0.0.1:{port}/", paths.WINDOW_PROFILE)
+            except (OSError, ValueError):
+                pass
+            return 0
 
-    if not _single_instance():
-        try:
-            port = int(paths.PORT_FILE.read_text())
-            window.open_window(f"http://127.0.0.1:{port}/", paths.WINDOW_PROFILE)
-        except (OSError, ValueError):
-            pass
-        return 0
-
-    port = _pick_port(a.port)
+    # the native host already chose a free port and passes it; dev modes pick their own
+    port = a.port if a.server_only else _pick_port(a.port)
     os.environ["MAGIC_PORT"] = str(port)
     paths.PORT_FILE.write_text(str(port))
 
@@ -130,6 +137,9 @@ def main(argv=None):
         if not _wait_up(port):
             print("[desktop] the server didn't start", flush=True)
             return quit_app()
+        if a.server_only:
+            print(f"Magic Pro Desktop server ready on :{port} (native host owns the window)", flush=True)
+            return
         if a.no_window:
             print(f"Magic Pro Desktop -> http://127.0.0.1:{port}/", flush=True)
             return
