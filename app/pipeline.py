@@ -555,44 +555,109 @@ class Engine:
             return cv2.CAP_MSMF
         return cv2.CAP_ANY
 
-    def _open_camera(self):
+    def _camera_modes(self):
+        """Ways to open the camera, the chosen one first. Some webcams deliver a fraction of the
+        asked frame rate in one of them (DirectShow falling back from MJPG to uncompressed 720p,
+        which USB 2 can only carry at a few frames a second; a driver that ignores the format)."""
+        first = (self.s.camera_backend, True)
+        if os.name != "nt":
+            return [first]
+        modes = [first, ("msmf", True), ("dshow", True), ("dshow", False), ("any", False)]
+        return list(dict.fromkeys(modes))
+
+    def _open_camera(self, mode=None):
+        backend, mjpg = mode or (self.s.camera_backend, True)
+        api = {"dshow": cv2.CAP_DSHOW, "msmf": cv2.CAP_MSMF}.get(backend, cv2.CAP_ANY) if os.name == "nt" else cv2.CAP_ANY
         w, h = RESOLUTIONS[self.s.resolution]
-        cap = cv2.VideoCapture(self.s.camera, self._backend())
+        cap = cv2.VideoCapture(self.s.camera, api)
         if not cap.isOpened():
             return None
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        if mjpg:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
         cap.set(cv2.CAP_PROP_FPS, self.s.fps)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         aw, ah = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         afps = cap.get(cv2.CAP_PROP_FPS)
-        self.stats["camera"] = f"{aw}x{ah} @ {afps:.0f}fps"
+        self._cam_label = f"{aw}x{ah} @ {afps:.0f}fps"
+        self.stats["camera"] = self._cam_label
         return cap
 
     def _capture_loop(self):
+        """Reads the camera as fast as it delivers and measures what it REALLY delivers (a driver says
+        30 fps whatever it sends). A camera that sends under 60 % of the asked rate (of 30 at most) is reopened in the
+        other ways (_camera_modes), each measured for a few seconds while the swap keeps running, and
+        the fastest kept for this camera, resolution and rate."""
+        best = {}                                    # (camera, resolution, fps) -> chosen mode
         while not self._stop.is_set():
             self._restart_cam.clear()
-            cap = self._open_camera()
-            if cap is None:
+            key = (self.s.camera, self.s.resolution, self.s.fps)
+            known = best.get(key)
+            modes = [known] if known else self._camera_modes()
+            results, opened = [], False
+            for i, mode in enumerate(modes):
+                if self._stop.is_set() or self._restart_cam.is_set():
+                    break
+                cap = self._open_camera(mode)
+                if cap is None:
+                    continue
+                opened = True
+                self.stats["error"] = ""
+                if known:
+                    self._read_camera(cap, measure=False)
+                    cap.release()
+                    break
+                rate = self._read_camera(cap, measure=True)
+                if rate is None:                       # stopped or settings changed
+                    cap.release()
+                    break
+                print(f"[camera] {self._cam_label} via {mode[0]}{' MJPG' if mode[1] else ''}: "
+                      f"sending {rate:.1f} fps", flush=True)
+                results.append((rate, -i, mode))
+                if rate >= 0.6 * min(self.s.fps, 30) or i == len(modes) - 1:   # most webcams top out at 30
+                    rate, _, choice = max(results)
+                    best[key] = choice
+                    if len(results) > 1:
+                        print(f"[camera] keeping {choice[0]}{' MJPG' if choice[1] else ''} ({rate:.1f} fps)", flush=True)
+                    if choice == mode:                 # this one: keep it running
+                        self._read_camera(cap, measure=False)
+                    cap.release()
+                    break
+                cap.release()
+            if not opened and not self._stop.is_set() and not self._restart_cam.is_set():
                 self.stats.update(status="error", error=f"Camera {self.s.camera} could not be opened")
                 self._stop.wait(1.0)
+
+    def _read_camera(self, cap, measure):
+        """Feeds frames to the engine until stopped. measure=True: after a 1 s settle, returns the
+        rate the camera really delivers over the next 2 s (the caller decides whether to keep this
+        way of opening it). Returns None when the loop ends for another reason."""
+        fails, t_open, times = 0, time.perf_counter(), []
+        while not self._stop.is_set() and not self._restart_cam.is_set():
+            ok, frame = cap.read()
+            if not ok:
+                fails += 1
+                if fails > 30:
+                    return None if not measure else 0.0
                 continue
-            self.stats["error"] = ""
             fails = 0
-            while not self._stop.is_set() and not self._restart_cam.is_set():
-                ok, frame = cap.read()
-                if not ok:
-                    fails += 1
-                    if fails > 30:
-                        break
-                    continue
-                fails = 0
-                with self._in_cond:
-                    self._in_frame, self._in_time = frame, time.perf_counter()
-                    self._in_seq += 1
-                    self._in_cond.notify_all()
-            cap.release()
+            now = time.perf_counter()
+            with self._in_cond:
+                self._in_frame, self._in_time = frame, now
+                self._in_seq += 1
+                self._in_cond.notify_all()
+            times.append(now)
+            if len(times) > 90:
+                del times[:30]
+            if len(times) >= 2 and now - times[0] >= 1.0:
+                got = (len(times) - 1) / (now - times[0])
+                self.stats["camera"] = f"{self._cam_label} (sending {got:.0f})"
+                self.stats["camera_fps"] = round(got, 1)
+            if measure and now - t_open >= 3.0:
+                tail = [t for t in times if t >= t_open + 1.0]
+                return (len(tail) - 1) / max(tail[-1] - tail[0], 1e-3) if len(tail) > 1 else 0.0
+        return None
 
     # ---------- processing ----------
     def _safe_process(self, frame, track=None):
@@ -630,6 +695,8 @@ class Engine:
         return self.browser_clients + (1 if self.running else 0)
 
     def _process_loop(self):
+        # one frame at a time: two in flight raised the rate 13 % on a busy GPU but the delay 70 %,
+        # and frames came out in uneven pairs (GTX 1650 Ti, Face clarity on)
         seen = 0
         while not self._stop.is_set():
             with self._in_cond:
