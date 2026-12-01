@@ -18,7 +18,7 @@ g = GpuPaste()                     # CUDA when it loads, else ONNX Runtime runs 
 print("graph runs on", g.provider)
 rng = np.random.default_rng(1)
 worst = []
-for trial in range(12):
+for trial in range(18):
     size = (128, 256, 512)[trial % 3]
     H, W = (1080, 1920) if trial % 2 else (720, 1280)
     frame = cv2.GaussianBlur(rng.integers(0, 256, (H, W, 3), dtype=np.uint8), (0, 0), 2)
@@ -37,14 +37,20 @@ for trial in range(12):
     outline = poly_crop @ IM[:, :2].T + IM[:, 2]
     mask = outline_mask(outline, M, size, 0.3)
     detail = (0.0, 0.4)[trial % 2]
+    # trials 12+: the camera's texture over the face (swapper.texture_map), none in a feature hole
+    texture = None
+    if trial >= 12:
+        yy, xx = np.mgrid[:size, :size].astype(np.float32)
+        hole = ((xx - size * 0.4) ** 2 + (yy - size * 0.4) ** 2) < (size * 0.1) ** 2
+        texture = cv2.GaussianBlur(np.where(hole, 0.0, 0.85).astype(np.float32), (0, 0), size / 64)
     a, b = frame.copy(), frame.copy()
-    paste_back(a, crop, M, mask, detail=detail, gpu=False)
-    paste_back(b, crop, M, mask, detail=detail, gpu=g)
+    paste_back(a, crop, M, mask, detail=detail, gpu=False, texture=texture)
+    paste_back(b, crop, M, mask, detail=detail, gpu=g, texture=texture)
     d = np.abs(a.astype(np.int16) - b.astype(np.int16))
     changed = (a != frame).any(axis=2).sum()
     worst.append(int(d.max()))
     psnr = cv2.PSNR(a, b)
-    print(f"crop {size:3d} frame {W}x{H} detail {detail}: changed px {changed:7d} | max diff {d.max():2d} | "
+    print(f"crop {size:3d} frame {W}x{H} detail {detail} texture {texture is not None:d}: changed px {changed:7d} | max diff {d.max():2d} | "
           f"px off by >2: {(d.max(axis=2) > 2).sum():4d} | PSNR {psnr:5.1f} dB")
     assert changed > 1000, "the test must actually paste a face"
     assert psnr > 45 and (d.max(axis=2) > 2).sum() < 0.002 * changed, (psnr, d.max())

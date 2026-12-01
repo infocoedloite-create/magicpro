@@ -72,6 +72,8 @@ class Settings:
     swap_zoom: float = 0.9             # < 1 repaints more chin/jaw around the face (less detail)
     edge_detail: float = 0.4           # real skin texture in the mask edge (no blurry halo); higher
                                        # shows more of the real beard outside the jaw
+    camera_detail: float = 0.85        # the camera's own fine texture (skin, beard, stubble) over the
+                                       # swapped face: camera-sharp, no blocks, no edge (0 = off)
     occlusion: bool = True             # hands, phones and objects in front of the face stay real
     keep_ears: bool = True             # the swap mask stops short of the ears (real ears stay)
     eyes_keep: float = 1.0             # real eyelids show through when the eyes close (0 = off)
@@ -259,9 +261,9 @@ def detect_tracked(detector, frame, s, track, now):
 # Settings a brand-new user starts with (measured best likeness and edges, 30+ fps at 720p)
 NEW_USER_SETTINGS = dict(
     input_source="browser", resolution="720p", fps=30, swapper="inswapper_128_fp16", enhancer="gfpgan_1.4",
-    enhancer_blend=0.5, mask_mode="face", face_mask_expand=0.08, chin_extend=0.04, swap_zoom=0.9,
+    enhancer_blend=0.7, mask_mode="face", face_mask_expand=0.08, chin_extend=0.04, swap_zoom=0.9,
     swap_passes=1, mask_blur=0.3, edge_detail=0.4, mouth_keep="inner", smoothing=0.5, det_thresh=0.5,
-    track_thresh=0.3, hold_ms=600, disclosure_label=True, stream_bitrate_mbps=4.0, skin_texture=0.7)
+    track_thresh=0.3, hold_ms=600, disclosure_label=True, stream_bitrate_mbps=4.0, skin_texture=0.7, camera_detail=0.85)
 
 
 class Space:
@@ -693,6 +695,7 @@ class Engine:
             # face-shaped masks that follow each real jawline, and the real mouth, from 106
             # landmarks measured on the frame before swapping
             outlines, mouths = [None] * len(faces), [None] * len(faces)
+            all_pts = [None] * len(faces)
             if lm is not None and faces:
                 outlines, mouths, all_pts = [], [], []
                 for i, f in enumerate(faces):
@@ -723,19 +726,22 @@ class Engine:
                          s.mask_left, round(s.mouth_size, 2) if s.mouth_mask else 0.0)
         keep = (1.0 - mouth_mask(size, round(s.mouth_size, 2))) if s.mouth_mask else None
         color = max(s.color_match, preset_color)
-        for f, o, mp, vis in zip(faces, outlines, mouths, visibles):
+        cam = max(0.0, min(1.0, s.camera_detail))
+        cams = [(p, cam) if (p is not None and cam > 0) else None for p in all_pts]
+        for f, o, mp, vis, ct in zip(faces, outlines, mouths, visibles, cams):
             swapper.swap_into(frame, f.kps, latent, mask, color, boost, outline=o, visible=vis,
                               outline_blur=s.mask_blur, keep=keep, zoom=s.swap_zoom,
                               keep_poly=mp, edge_detail=s.edge_detail, passes=max(1, min(3, s.swap_passes)),
-                              sharpness=0.0 if use_enh else max(0.0, min(1.5, s.sharpness)))
+                              sharpness=0.0 if use_enh else max(0.0, min(1.5, s.sharpness)), texture=ct)
         t2 = time.perf_counter()
 
         enhancer = self._get(self._enhancers, config.ENHANCERS, FaceEnhancer, s.enhancer) if use_enh else None
         if enhancer is not None and faces:
-            for f, o, mp, vis in zip(faces, outlines, mouths, visibles):
+            for f, o, mp, vis, ct in zip(faces, outlines, mouths, visibles, cams):
                 eyes = [k for k in (mp or []) if len(k) > 2]      # only the eyelids: the mouth may be enhanced
                 enhancer.enhance_into(frame, f.kps, s.enhancer_blend, s.mask_blur, s.enhancer_fidelity, outline=o,
-                                      texture=max(0.0, min(1.0, s.skin_texture)), keeps=eyes or None, visible=vis)
+                                      texture=max(0.0, min(1.0, s.skin_texture)), keeps=eyes or None, visible=vis,
+                                      camera=ct)
         t3 = time.perf_counter()
 
         if s.disclosure_label:

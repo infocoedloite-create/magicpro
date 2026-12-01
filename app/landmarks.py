@@ -97,6 +97,28 @@ def polygon_mask(poly, M, size, sigma_frame):
     return cv2.GaussianBlur(m, (0, 0), max(sigma, 0.6))
 
 
+BROWS = (list(range(43, 52)), list(range(97, 106)))
+
+
+def feature_mask(pts106, M, size):
+    """Soft mask (0..1) in an aligned crop over the eyes with their lids, the brows and the lips:
+    where the swapped face keeps its OWN fine detail. Elsewhere (skin, beard, stubble) the camera's
+    fine texture can replace the swap's (blending.paste_back texture=): the real lash lines, brow
+    hairs and lip lines would show double next to the swapped ones."""
+    m = np.zeros((size, size), np.float32)
+    polys = [eye_region(pts106, side)[0] for side in (0, 1)]
+    polys += [cv2.convexHull(pts106[b].astype(np.float32)).reshape(-1, 2) for b in BROWS]
+    polys.append(pts106[LIPS_OUTER])
+    for p in polys:
+        q = p @ M[:, :2].T + M[:, 2]
+        cv2.fillPoly(m, [np.round(q).astype(np.int32)], 1.0)
+    scale = float(np.sqrt(abs(np.linalg.det(M[:, :2]))))
+    eye_w = float(np.linalg.norm(pts106[35] - pts106[39])) * scale
+    k = max(3, int(eye_w * 0.25)) | 1                      # a quarter eye width around each feature
+    m = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    return cv2.GaussianBlur(m, (0, 0), max(0.6, eye_w * 0.12))
+
+
 class Landmarks106:
     def __init__(self, path):
         self.session = create_session(path, use_trt=False)

@@ -19,7 +19,7 @@ import threading
 import cv2
 import numpy as np
 
-DETAIL_SIGMA = 1.2      # as blending.paste_back
+from .blending import DETAIL_SIGMA     # the same fine-texture scale as the CPU path
 _lock = threading.Lock()
 _inst = None
 
@@ -31,7 +31,8 @@ def _gauss_taps(sigma):
 
 def build_model(detail: bool):
     """-> serialized ONNX model. Inputs: crop f32 [S,S,3], mask f32 [S,S], roi u8 [H,W,3],
-    theta f32 [6] (ROI pixel -> normalized crop position), detail f32 [1]. Output u8 [H,W,3]."""
+    theta f32 [6] (ROI pixel -> normalized crop position), detail f32 [1], and with detail the
+    texture map f32 [S,S] (blending.paste_back texture=, zeros for none). Output u8 [H,W,3]."""
     import onnx
     from onnx import TensorProto, helper as h
 
@@ -99,7 +100,13 @@ def build_model(detail: bool):
         n("Sub", ["hf_real", "hf_swap"], "hf")
         n("Mul", ["m", "inv"], "mi")
         n("Mul", ["detail", const("f4", np.array(4.0, np.float32))], "d4")
-        n("Mul", ["mi", "d4"], "band")
+        n("Mul", ["mi", "d4"], "band_e")
+        # real texture over the face: band = min(1, 4m(1-m)*detail + m*texture)
+        n("Unsqueeze", ["tmap", "ax01"], "tmap4")
+        n("GridSample", ["tmap4", "grid"], "tw", mode="linear", padding_mode="zeros", align_corners=1)
+        n("Mul", ["m", "tw"], "mt")
+        n("Add", ["band_e", "mt"], "band_t")
+        n("Min", ["band_t", f_one], "band")
         n("Mul", ["hf", "band"], "hfb")
         n("Add", ["warped", "hfb"], "w2")
     else:
@@ -127,7 +134,8 @@ def build_model(detail: bool):
          h.make_tensor_value_info("mask", TensorProto.FLOAT, ["S", "S"]),
          h.make_tensor_value_info("roi", TensorProto.UINT8, ["H", "W", 3]),
          h.make_tensor_value_info("theta", TensorProto.FLOAT, [6]),
-         h.make_tensor_value_info("detail", TensorProto.FLOAT, [1])],
+         h.make_tensor_value_info("detail", TensorProto.FLOAT, [1])]
+        + ([h.make_tensor_value_info("tmap", TensorProto.FLOAT, ["S", "S"])] if detail else []),
         [h.make_tensor_value_info("out", TensorProto.UINT8, ["H", "W", 3])],
         initializer=inits)
     model = h.make_model(graph, opset_imports=[h.make_opsetid("", 20)])
@@ -151,7 +159,7 @@ class GpuPaste:
                          for d in (False, True)}
         self.provider = self.sessions[True].get_providers()[0]
 
-    def paste(self, frame, crop, IMr, mask, detail, x0, y0, x1, y1):
+    def paste(self, frame, crop, IMr, mask, detail, x0, y0, x1, y1, texture=None):
         """Blend the crop into frame[y0:y1, x0:x1] in place. IMr maps crop pixels to ROI pixels, as
         cv2.warpAffine takes it (it samples with the inverse, so do we)."""
         s = crop.shape[0]
@@ -160,10 +168,14 @@ class GpuPaste:
         theta = np.array([A[0, 0] * k, A[0, 1] * k, A[0, 2] * k - 1.0,
                           A[1, 0] * k, A[1, 1] * k, A[1, 2] * k - 1.0], np.float32)
         roi = np.ascontiguousarray(frame[y0:y1, x0:x1])
-        out = self.sessions[detail > 0].run(None, {
-            "crop": np.ascontiguousarray(crop, dtype=np.float32),
-            "mask": np.ascontiguousarray(mask, dtype=np.float32),
-            "roi": roi, "theta": theta, "detail": np.array([detail], np.float32)})[0]
+        full = detail > 0 or texture is not None
+        feeds = {"crop": np.ascontiguousarray(crop, dtype=np.float32),
+                 "mask": np.ascontiguousarray(mask, dtype=np.float32),
+                 "roi": roi, "theta": theta, "detail": np.array([detail], np.float32)}
+        if full:
+            feeds["tmap"] = (np.zeros((s, s), np.float32) if texture is None
+                             else np.ascontiguousarray(texture, dtype=np.float32))
+        out = self.sessions[full].run(None, feeds)[0]
         frame[y0:y1, x0:x1] = out
 
 

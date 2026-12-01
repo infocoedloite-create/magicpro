@@ -102,7 +102,10 @@ class FaceEnhancer:
         y = (np.clip(y[0].astype(np.float32), -1, 1) + 1.0) * 127.5
         return np.ascontiguousarray(y.transpose(1, 2, 0)[:, :, ::-1])
 
-    def enhance_into(self, frame, kps, blend=0.8, mask_blur=0.3, fidelity=0.7, outline=None, texture=0.0, keeps=None, visible=None):
+    def enhance_into(self, frame, kps, blend=0.8, mask_blur=0.3, fidelity=0.7, outline=None, texture=0.0, keeps=None, visible=None,
+                     camera=None):
+        """camera: (106 landmarks, strength): the camera's fine texture on skin and beard instead of
+        the restorer's smooth, painted one (swapper.texture_map); eyes, brows and lips stay restored."""
         M = estimate_affine(kps, self.template)
         crop = warp_face(frame, M, self.size)
         out = self._run(crop, fidelity)
@@ -120,4 +123,5 @@ class FaceEnhancer:
             # the warmer enhanced skin
             from .swapper import eye_keeps_into
             out = eye_keeps_into(np.ascontiguousarray(out, dtype=np.float32), crop, keeps, M, self.size)
-        paste_back(frame, out, M, mask)
+        from .swapper import texture_map
+        paste_back(frame, out, M, mask, texture=texture_map(camera[0], M, self.size, camera[1], out, crop) if camera else None)

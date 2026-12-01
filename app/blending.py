@@ -1,10 +1,15 @@
 """Masks, colour matching and fast ROI paste-back."""
+import os
 from functools import lru_cache
 
 import cv2
 import numpy as np
 
 from .align import arcface_template
+
+# fine texture (stubble, beard hairs, pores) for paste_back's detail/texture transfer, in frame
+# pixels; MAGIC_DETAIL_SIGMA to tune (app/gpu_paste.py builds its graph with the same value)
+DETAIL_SIGMA = float(os.environ.get("MAGIC_DETAIL_SIGMA", "1.2"))
 
 
 @lru_cache(maxsize=64)
@@ -61,10 +66,16 @@ def color_match(swapped, original, mask, strength):
     return swapped * (1.0 - strength) + out * strength
 
 
-def paste_back(frame, crop, M, mask, detail=0.0, gpu=None):
+def paste_back(frame, crop, M, mask, detail=0.0, gpu=None, texture=None):
     """Warp an aligned crop back into `frame` in place, touching only the face ROI.
     detail > 0 keeps the frame's own fine texture (skin, stubble, beard) in the soft transition
     band of the mask, so the edge doesn't show as a smooth blurry halo around the face.
+    texture: crop-space map (0..1, crop-sized): over the whole face, the camera's fine texture
+    replaces the swap's by this much (skin pores, beard and stubble stay real and camera-sharp, the
+    face shape, features and tone stay the swap's; 0 over eyes, brows and lips, see
+    landmarks.feature_mask). The swap model draws the face at 128 px: stretched over a 720p face its
+    own fine detail is blocks and smear, and the jump from that to the real beard beside it is the
+    visible mask edge.
     gpu: None = on the GPU when available (app/gpu_paste.py), False = always here on the CPU."""
     h, w = frame.shape[:2]
     s = crop.shape[0]
@@ -89,7 +100,7 @@ def paste_back(frame, crop, M, mask, detail=0.0, gpu=None):
         from . import gpu_paste
         g = gpu_paste.get() if gpu is None else gpu
         if g is not None:                            # same result on the GPU (app/gpu_paste.py)
-            g.paste(frame, crop, IMr, mask, detail, x0, y0, x1, y1)
+            g.paste(frame, crop, IMr, mask, detail, x0, y0, x1, y1, texture=texture)
             return
     size = (x1 - x0, y1 - y0)
     # OpenCV primitives throughout (SIMD, multi-threaded): a 1080p face ROI is ~2M values per channel
@@ -99,14 +110,18 @@ def paste_back(frame, crop, M, mask, detail=0.0, gpu=None):
                        borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     roi = frame[y0:y1, x0:x1]
     inv = 1.0 - m
-    if detail > 0:
+    if detail > 0 or texture is not None:
         # final = m*w' + (1-m)*roi with w' = warped + band*(hf_real - hf_swap): in the feather band
-        # the real fine texture replaces the swap's blurry one; band = 4m(1-m) peaks mid-feather
-        sigma = 1.2                                      # fine texture only (stubble, pores): small, fast kernel
+        # the real fine texture replaces the swap's blurry one; band = 4m(1-m) peaks mid-feather.
+        # With a texture map, also over the face: band = min(1, 4m(1-m)*detail + m*texture)
         roi_f = roi.astype(np.float32)
-        hf = cv2.subtract(cv2.subtract(roi_f, cv2.GaussianBlur(roi_f, (0, 0), sigma)),
-                          cv2.subtract(warped, cv2.GaussianBlur(warped, (0, 0), sigma)))
+        hf = cv2.subtract(cv2.subtract(roi_f, cv2.GaussianBlur(roi_f, (0, 0), DETAIL_SIGMA)),
+                          cv2.subtract(warped, cv2.GaussianBlur(warped, (0, 0), DETAIL_SIGMA)))
         band = cv2.multiply(m, inv, scale=4.0 * detail)
+        if texture is not None:
+            t = cv2.warpAffine(np.ascontiguousarray(texture, dtype=np.float32), IMr, size, flags=cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+            band = cv2.min(cv2.add(band, cv2.multiply(m, t)), 1.0)
         warped = cv2.add(warped, cv2.multiply(hf, cv2.merge([band, band, band])))
     w8 = cv2.convertScaleAbs(cv2.max(warped, 0.0))     # clamp to 0..255 as uint8
     frame[y0:y1, x0:x1] = cv2.blendLinear(w8, roi, m, inv)

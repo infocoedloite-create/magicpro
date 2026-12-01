@@ -20,13 +20,50 @@ import numpy as np
 
 from .align import estimate_affine, template, warp_face
 from .batcher import Batcher
-from .landmarks import outline_mask, polygon_mask
+from .landmarks import feature_mask, outline_mask, polygon_mask
 
 PASS_SMOOTH = float(os.environ.get("MAGIC_PASS_SMOOTH", "0.5"))   # sigma per 128 px, input of extra passes
 DEMOSAIC = float(os.environ.get("MAGIC_DEMOSAIC", "0.3"))         # sigma per 128 px, after pixel boost
 SHARPEN_SIGMA = float(os.environ.get("MAGIC_SHARPEN_SIGMA", "1.0"))  # sigma per 128 px of the sharpening pass
+PASS_DETAIL = float(os.environ.get("MAGIC_PASS_DETAIL", "1.0"))   # sigma per 128 px: detail kept from pass 1
 from .blending import color_match, paste_back
 from .onnx_utils import create_session, input_dtype
+
+
+def features_in(pts106, M, size):
+    """landmarks.feature_mask (eyes, brows, lips) for a crop of any size, built at 128 px (cheap)."""
+    small = min(size, 128)
+    f = feature_mask(pts106, np.asarray(M, np.float32) * np.float32(small / size), small)
+    return f if small == size else cv2.resize(f, (size, size), interpolation=cv2.INTER_LINEAR)
+
+
+def _grey128(img):
+    if img.shape[0] != 128:
+        img = cv2.resize(img, (128, 128), interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_BGR2GRAY).astype(np.float32)
+
+
+def texture_need(face, camera):
+    """-> 128x128: where the camera has MORE fine texture than the swapped face (aligned crops),
+    1 there, falling to camera/face where the swapped face has more (it drew a beard the camera
+    doesn't have, or the restorer drew hair and pores: those stay)."""
+    def energy(g):
+        hp = g - cv2.GaussianBlur(g, (0, 0), 1.0)
+        return np.sqrt(cv2.GaussianBlur(hp * hp, (0, 0), 3.0))
+    return np.clip((energy(_grey128(camera)) + 0.5) / (energy(_grey128(face)) + 0.5), 0.0, 1.0)
+
+
+def texture_map(pts106, M, size, strength, face=None, camera=None):
+    """Crop-space weight of the camera's own fine texture (blending.paste_back texture=): strength
+    on skin, beard and stubble, none on the eyes, brows and lips, which keep the swapped face's
+    detail; with face/camera crops, only as much as the camera has more texture (texture_need).
+    All at 128 px, one resize at the end (about 1 ms per face at any crop size)."""
+    if strength <= 0:
+        return None
+    t = (1.0 - feature_mask(pts106, np.asarray(M, np.float32) * np.float32(128 / size), 128)) * np.float32(min(strength, 1.0))
+    if face is not None:
+        t *= texture_need(face, camera)
+    return t if size == 128 else cv2.resize(t, (size, size), interpolation=cv2.INTER_LINEAR)
 
 
 def keep_factor(keeps, M, size):
@@ -200,13 +237,16 @@ class FaceSwapper:
         return self.size * boost
 
     def swap_into(self, frame, kps, latent, mask, color_strength=0.0, boost=1, outline=None,
-                  outline_blur=0.3, keep=None, zoom=1.0, keep_poly=None, edge_detail=0.0, passes=1, sharpness=0.0, visible=None):
+                  outline_blur=0.3, keep=None, zoom=1.0, keep_poly=None, edge_detail=0.0, passes=1, sharpness=0.0, visible=None,
+                  texture=None):
         """boost > 1 = pixel boost: align the face at size*boost, split it into boost x boost
         interleaved sub-images of the model's native size, swap each and re-interleave. Gives a
         real 256/512 swap from a 128 model (mask must be output_size(boost) square).
         outline: face polygon in frame coordinates -> a face-shaped mask that follows the jaw
         (replaces the square `mask`); keep: crop-space multiplier (e.g. keep the real mouth).
-        zoom < 1 aligns the face smaller in the crop, so more chin and jaw get repainted."""
+        zoom < 1 aligns the face smaller in the crop, so more chin and jaw get repainted.
+        texture: (106 landmarks, strength) -> the camera's fine texture (skin, beard, stubble) over
+        the face, the swap's own detail on eyes, brows and lips (texture_map)."""
         size = self.size * boost
         key = (boost, round(zoom, 3))
         tmpl = self._boost_templates.get(key)
@@ -233,21 +273,33 @@ class FaceSwapper:
             mask = mask * visible_in(visible, M, size, outline)
         crop = warp_face(frame, M, size)
         out = self._swap_crop(crop, latent, boost)
-        for _ in range(max(1, passes) - 1):
-            # extra passes re-swap the swapped crop directly in crop space (one paste at the end,
-            # no double resampling). The model's own fine grid artifacts are smoothed out of its
-            # input first, otherwise feeding it its own output amplifies them into blocks.
-            src = cv2.GaussianBlur(out, (0, 0), PASS_SMOOTH * boost)
-            out = self._swap_crop(np.clip(src + 0.5, 0, 255).astype(np.uint8), latent, boost)
+        if passes > 1:
+            first = out
+            for _ in range(passes - 1):
+                # extra passes re-swap the swapped crop directly in crop space (one paste at the end,
+                # no double resampling). The model's own fine grid artifacts are smoothed out of its
+                # input first, otherwise feeding it its own output amplifies them into blocks.
+                src = cv2.GaussianBlur(out, (0, 0), PASS_SMOOTH * boost)
+                out = self._swap_crop(np.clip(src + 0.5, 0, 255).astype(np.uint8), latent, boost)
+            # ...and each pass came out softer (smoothed input, the model smooths too): the likeness
+            # of the last pass with the first pass's fine detail (eyes, lips, lashes stay crisp)
+            sig = PASS_DETAIL * boost
+            out = cv2.GaussianBlur(out, (0, 0), sig) + (first - cv2.GaussianBlur(first, (0, 0), sig))
         if color_strength > 0:
             out = color_match(out, crop, mask, color_strength)
+        feats = features_in(texture[0], M, size) if (texture and sharpness > 0) else None
         if sharpness > 0:
-            # crisp face without the enhancer: unsharp mask on the swapped crop (about 1 ms)
+            # crisp face without the enhancer: unsharp mask on the swapped crop (about 1 ms), at a
+            # scale above the model's pixel grid so it brings out features, not blocks. With the
+            # camera's texture on the skin only the eyes, brows and lips need it (sharpening the
+            # whole crop also sharpened the tone step at the mask edge into a visible line)
             soft = cv2.GaussianBlur(out, (0, 0), SHARPEN_SIGMA * boost)
-            out = np.clip(cv2.addWeighted(out, 1.0 + sharpness, soft, -sharpness, 0), 0, 255)
+            sharp = np.clip(cv2.addWeighted(out, 1.0 + sharpness, soft, -sharpness, 0), 0, 255)
+            out = sharp if feats is None else out + feats[..., None] * (sharp - out)
         if eyes:
             out = eye_keeps_into(np.ascontiguousarray(out, dtype=np.float32), crop, eyes, M, size)
-        paste_back(frame, out, M, mask, detail=edge_detail)
+        paste_back(frame, out, M, mask, detail=edge_detail,
+                   texture=texture_map(texture[0], M, size, texture[1], out, crop) if texture else None)
 
     def _swap_crop(self, crop, latent, boost):
         if boost == 1:
