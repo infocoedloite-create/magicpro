@@ -101,7 +101,7 @@ def speedup_pending():
         return False
     try:
         import download_models as dm
-        models = all(p.exists() for p in dm.SPEEDUP_FILES)
+        models = all(p.exists() for p in dm.SPEEDUP_FILES) and all(p.exists() for p in fast_swap_files())
     except Exception:  # noqa: BLE001
         models = False
     try:
@@ -109,6 +109,45 @@ def speedup_pending():
     except OSError:
         built = False
     return not (trt.installed(TRT_DIR, gpu["compute_cap"]) and models and built)
+
+
+# HD Live / HD on TensorRT: the full-precision InSwapper with any batch size (all pixel-boost tiles in
+# one call), and its sidecar: convolutions in TensorRT FP16, the identity (AdaIN) layers left to CUDA
+# in full precision (app/swapper.py). Measured on an RTX 5070: the HD Live swap 30.6 -> 17 ms, output
+# as close to full precision as the FP16 model's (mean 0.23 / max 4 levels of 255).
+FAST_SWAP_SIDECAR = '{"tensorrt": true, "trt_exclude": "ReduceMean,Sqrt,Div,Gemm,Sub,Mul,Add"}'
+
+
+def fast_swap_files():
+    import download_models as dm
+    return [dm.ROOT / "batched" / "inswapper_128.onnx", dm.ROOT / "swappers" / "inswapper_128.json"]
+
+
+def make_fast_swapper():
+    """models/batched/inswapper_128.onnx (batch dim made symbolic, as tools/make_batchable.py does)
+    and the TensorRT sidecar. Nothing to do when the full-precision model isn't there."""
+    import download_models as dm
+    src = dm.ROOT / "swappers" / "inswapper_128.onnx"
+    batched, side = fast_swap_files()
+    if not src.exists():
+        return False
+    if not batched.exists():
+        import onnx
+        m = onnx.load(str(src))
+        names = {i.name for i in m.graph.initializer}
+        for v in list(m.graph.input) + list(m.graph.output):
+            d = v.type.tensor_type.shape.dim
+            if v.name not in names and len(d):
+                d[0].ClearField("dim_value")
+                d[0].dim_param = "N"
+        del m.graph.value_info[:]
+        batched.parent.mkdir(parents=True, exist_ok=True)
+        tmp = batched.with_suffix(".part")
+        onnx.save(m, str(tmp))
+        tmp.replace(batched)
+    if not side.exists():
+        side.write_text(FAST_SWAP_SIDECAR)
+    return True
 
 
 def pending_phases():
@@ -258,6 +297,9 @@ class Setup:
         side = dm.ROOT / "batched" / "gfpgan_1.4.json"
         if not side.exists():
             side.write_text('{"tensorrt_fp16": true}')       # TensorRT FP16 verified for this export
+        self._set(line="speed-up: HD swap on TensorRT")
+        if not make_fast_swapper():
+            raise RuntimeError("inswapper_128.onnx is missing")
 
     def _build_engines(self, gpu):
         """desktop/engines.py in its own process (the same model classes and options as the studio,

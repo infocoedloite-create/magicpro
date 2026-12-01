@@ -1,2 +1,2 @@
 """Bump VERSION for every release; tools/desktop_release.py and the installer read it from here."""
-VERSION = "1.1.6"
+VERSION = "1.1.7"

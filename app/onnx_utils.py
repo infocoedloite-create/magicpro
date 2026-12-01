@@ -106,7 +106,9 @@ def tensorrt_available():
     return _trt_ok and "TensorrtExecutionProvider" in ort.get_available_providers()
 
 
-def providers(trt_profile=None, use_trt=True, fp16=True):
+def providers(trt_profile=None, use_trt=True, fp16=True, trt_exclude=None):
+    """trt_exclude: comma-separated op types TensorRT leaves to CUDA (in the model's own precision),
+    e.g. the identity layers of InSwapper, which FP16 TensorRT would ruin (see swapper.py)."""
     _preload()
     out = []
     if use_trt and tensorrt_available():
@@ -122,6 +124,8 @@ def providers(trt_profile=None, use_trt=True, fp16=True):
         }
         if trt_profile:
             opts.update(trt_profile)
+        if trt_exclude:
+            opts["trt_op_types_to_exclude"] = trt_exclude
         out.append(("TensorrtExecutionProvider", opts))
     if "CUDAExecutionProvider" in ort.get_available_providers():
         out.append(("CUDAExecutionProvider", {
@@ -185,16 +189,17 @@ class TrtFallback:
             return self.session.run(*args, **kw)
 
 
-def create_session(path, trt_shapes=None, use_trt=True, fp16=True):
+def create_session(path, trt_shapes=None, use_trt=True, fp16=True, trt_exclude=None):
     """fp16=False keeps TensorRT in FP32: required for InSwapper, whose identity (style) layers
-    lose the source identity in FP16 (measured: similarity to source 0.06 instead of 0.63).
+    lose the source identity in FP16 (measured: similarity to source 0.06 instead of 0.63), unless
+    those layers are excluded from TensorRT (trt_exclude, see swapper.py).
     With TensorRT, a model whose engine can't be built falls back to CUDA (TrtFallback)."""
     name = os.path.splitext(os.path.basename(str(path)))[0]
     use_trt = use_trt and name not in _trt_failed() and tensorrt_available()
     if not use_trt:
         return _session(path, trt_shapes, False, fp16)
     try:
-        session = _session(path, trt_shapes, True, fp16)    # fixed-size models build their engine here
+        session = _session(path, trt_shapes, True, fp16, trt_exclude)   # fixed-size models build their engine here
     except Exception as e:  # noqa: BLE001
         return TrtFallback(None, lambda: _session(path, trt_shapes, False, fp16), name).fail(e)
     if session.get_providers()[0] == "TensorrtExecutionProvider":
@@ -202,7 +207,7 @@ def create_session(path, trt_shapes=None, use_trt=True, fp16=True):
     return session
 
 
-def _session(path, trt_shapes=None, use_trt=True, fp16=True):
+def _session(path, trt_shapes=None, use_trt=True, fp16=True, trt_exclude=None):
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     so.log_severity_level = 3
@@ -212,7 +217,7 @@ def _session(path, trt_shapes=None, use_trt=True, fp16=True):
     so.inter_op_num_threads = 1
     so.add_session_config_entry("session.intra_op.allow_spinning", "0")
     prof = trt_profile(trt_shapes) if trt_shapes else None
-    return ort.InferenceSession(str(path), sess_options=so, providers=providers(prof, use_trt, fp16))
+    return ort.InferenceSession(str(path), sess_options=so, providers=providers(prof, use_trt, fp16, trt_exclude))
 
 
 def input_dtype(node):

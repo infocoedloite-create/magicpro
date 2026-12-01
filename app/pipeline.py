@@ -138,17 +138,38 @@ def list_swappers():
     return files + presets
 
 
+def _full_precision_on_trt():
+    """True when inswapper_128 (full precision) runs on TensorRT through its sidecar
+    (swapper.py: FP16 convolutions, identity layers kept out): then it is both faster than the FP16
+    model on CUDA and as close to full precision, so the pixel-boost presets use it."""
+    if not hasattr(_full_precision_on_trt, "v"):
+        v = False
+        try:
+            side = config.SWAPPERS / "inswapper_128.json"
+            o = json.loads(side.read_text()) if side.exists() else {}
+            if o.get("tensorrt") and o.get("trt_exclude") and (config.SWAPPERS / "inswapper_128.onnx").exists():
+                from .onnx_utils import tensorrt_available
+                v = tensorrt_available()
+        except (OSError, ValueError):
+            v = False
+        _full_precision_on_trt.v = v
+    return _full_precision_on_trt.v
+
+
 def resolve_swapper(name):
     """-> (model file id, pixel boost, preset colour match)"""
     p = SWAP_PRESETS.get(name)
     if p and not (config.SWAPPERS / f"{name}.onnx").exists():
-        return p["base"], p["boost"], p.get("color_match", 0.0)
+        base = "inswapper_128" if p["base"] == "inswapper_128_fp16" and _full_precision_on_trt() else p["base"]
+        return base, p["boost"], p.get("color_match", 0.0)
     return name, 1, 0.0
 
 
 # The most frames per second a stream is processed at: streams and calls don't gain from more, and
 # every extra frame is GPU time another user's stream could use (MAGIC_MAX_FPS to change it)
 MAX_FPS = int(os.environ.get("MAGIC_MAX_FPS", "30"))
+# Camera frames of the PC's own camera processed at once (see Engine._process_loop)
+CAMERA_WORKERS = max(1, int(os.environ.get("MAGIC_CAMERA_WORKERS", "6")))
 # Closed eyes: the swap model paints the swapped face's eyes open even when the real ones close.
 # Measure each eye's openness against this person's own open level and, as it closes, show the
 # real eyelids (blend starts at EYE_FROM closed and is full at EYE_FULL). The open level starts at
@@ -368,6 +389,8 @@ class Engine:
         self._in_frame, self._in_time, self._in_seq = None, 0.0, 0
         self._out_cond = threading.Condition()
         self._out_frame, self._out_seq, self._out_time = None, 0, 0.0
+        self._taken_seq = self._emitted_seq = 0       # camera frames handed to a worker / sent out
+        self._emit_lock = threading.Lock()
         self._fps_lock = threading.Lock()
         self._fps_t, self._fps_n = time.perf_counter(), 0
         self.browser_clients = 0
@@ -406,7 +429,10 @@ class Engine:
             if now - d.get("t", 0) < 3:
                 workers.append(d)
             elif now - d.get("t", 0) > 60:
-                f.unlink(missing_ok=True)
+                try:
+                    f.unlink(missing_ok=True)
+                except OSError:     # still held by an exiting process (Windows): next time
+                    pass
         if not workers:
             return {"running": self.running, "browser_clients": self.browser_clients, **self.stats}
         active = [w for w in workers if w["browser_clients"] or w["running"]]
@@ -530,8 +556,10 @@ class Engine:
         self._stop.clear()
         self.running = True
         self.stats.update(status="starting", error="")
-        self._threads = [threading.Thread(target=self._capture_loop, name="capture", daemon=True),
-                         threading.Thread(target=self._process_loop, name="process", daemon=True)]
+        self._taken_seq = self._emitted_seq = 0
+        self._threads = [threading.Thread(target=self._capture_loop, name="capture", daemon=True)]
+        self._threads += [threading.Thread(target=self._process_loop, name=f"process-{i}", daemon=True)
+                          for i in range(CAMERA_WORKERS)]
         for t in self._threads:
             t.start()
 
@@ -695,17 +723,24 @@ class Engine:
         return self.browser_clients + (1 if self.running else 0)
 
     def _process_loop(self):
-        # one frame at a time: two in flight raised the rate 13 % on a busy GPU but the delay 70 %,
-        # and frames came out in uneven pairs (GTX 1650 Ti, Face clarity on)
-        seen = 0
+        # CAMERA_WORKERS of these run at once (MAGIC_CAMERA_WORKERS), like the browser stream's
+        # workers: the GPU work of one frame overlaps the CPU work of the next, so the rate is no
+        # longer capped at 1 / (time per frame). Each takes the newest frame no other worker has
+        # taken; a frame that finishes after a newer one was already sent is dropped, so the output
+        # never goes back in time. Every frame is processed exactly as with one worker.
         while not self._stop.is_set():
             with self._in_cond:
-                self._in_cond.wait_for(lambda: self._in_seq != seen or self._stop.is_set(), timeout=0.5)
-                if self._stop.is_set() or self._in_seq == seen:
+                self._in_cond.wait_for(lambda: self._in_seq != self._taken_seq or self._stop.is_set(), timeout=0.5)
+                if self._stop.is_set() or self._in_seq == self._taken_seq:
                     continue
-                frame, t_in, seen = self._in_frame, self._in_time, self._in_seq
+                frame, t_in, seq = self._in_frame, self._in_time, self._in_seq
+                self._taken_seq = seq
             out = self._safe_process(frame)
-            self._emit(out)
+            with self._emit_lock:
+                if seq <= self._emitted_seq:
+                    continue
+                self._emitted_seq = seq
+                self._emit(out)
             self.stats["latency_ms"] = round((time.perf_counter() - t_in) * 1000, 1)
 
     def process_jpeg(self, data: bytes, track=None):

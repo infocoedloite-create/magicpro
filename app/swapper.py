@@ -13,6 +13,7 @@ use_emap:  project the ArcFace embedding through the model's emap initialiser
 """
 import json
 import os
+import time
 from pathlib import Path
 
 import cv2
@@ -107,9 +108,14 @@ def eye_keeps_into(out, crop, eyes, M, size):
         o_ring, r_ring = ol[ring].mean(axis=0), rl[ring].mean(axis=0)
         lid = np.empty_like(rl)
         lid[..., 0] = rl[..., 0] * float(np.clip((o_ring[0] + 1.0) / (r_ring[0] + 1.0), 0.6, 1.8))
-        # skin colour fades with darkness: the lash line and crease stay neutral dark, not red-brown
-        tone = np.clip(lid[..., 0] / max(float(o_ring[0]), 1.0), 0.0, 1.0)[..., None]
-        lid[..., 1:] = o_ring[1:] * tone + (rl[..., 1:] - r_ring[1:]) * 0.5
+        # The lid keeps the swapped skin's full colour; only the really dark lash line fades to neutral
+        # (not red-brown). Fading with any darkness turned the whole closed lid grey, which reads as a
+        # dark green patch next to warm skin (measured on a webcam: lid chroma 3.6 against skin 8.1,
+        # a* 5.7 greener). The real colour variation is taken at a quarter: at half, the webcam's own
+        # cast in the lid fold came through as green.
+        rel = lid[..., 0] / max(float(o_ring[0]), 1.0)
+        tone = np.clip((rel - 0.35) / 0.4, 0.0, 1.0)[..., None]
+        lid[..., 1:] = o_ring[1:] * tone + (rl[..., 1:] - r_ring[1:]) * 0.25 * tone
         lid = cv2.cvtColor(lid, cv2.COLOR_LAB2BGR) * 255.0
         w = (min(1.0, strength) * mm)[..., None]
         out[y0:y1, x0:x1] = o * (1.0 - w) + lid * w
@@ -154,11 +160,21 @@ class FaceSwapper:
             for i in g.input:
                 d = [x.dim_value for x in i.type.tensor_type.shape.dim][1:]
                 shapes[i.name] = ((1, *d), (16, *d), (32, *d))
-        # No TensorRT: in FP16 it destroys InSwapper's identity transfer (similarity to the source
-        # 0.06 instead of 0.63, the face stays the original), and in FP32 it is slower than CUDA.
-        self.session = create_session(model, trt_shapes=shapes, use_trt=bool(opts.get("tensorrt", False)))
+        # No TensorRT by default: in FP16 it destroys InSwapper's identity transfer (similarity to the
+        # source 0.06 instead of 0.63, the face stays the original), and in FP32 it is slower than CUDA.
+        # A sidecar {"tensorrt": true, "trt_exclude": "ReduceMean,Sqrt,Div,Gemm,Sub,Mul,Add"} runs the
+        # convolutions in TensorRT FP16 and leaves the identity (AdaIN) layers to CUDA in the model's own
+        # precision: measured on an RTX 5070 with the full-precision model, the 4-crop HD Live call went
+        # from 30.6 ms (FP16 model, CUDA) to 17 ms, with the same distance to the full-precision output
+        # (mean 0.23 / max 4 levels of 255, against 0.22 / 4 for the FP16 model).
+        exclude = opts.get("trt_exclude") or None
+        use_trt = bool(opts.get("tensorrt", False))
+        self.session = create_session(model, trt_shapes=None if exclude else shapes, use_trt=use_trt,
+                                      trt_exclude=exclude)
         ins = self.session.get_inputs()
         self.batchable = not isinstance(ins[0].shape[0], int)
+        if use_trt and exclude and self.session.get_providers()[0] == "TensorrtExecutionProvider":
+            self._trt_range(model)
         tgt = [i for i in ins if len(i.shape) == 4]
         src = [i for i in ins if len(i.shape) != 4]
         if len(tgt) != 1 or len(src) != 1:
@@ -193,6 +209,23 @@ class FaceSwapper:
             res.append(pred[k:k + len(b)])
             k += len(b)
         return res
+
+    def _trt_range(self, model):
+        """A TensorRT engine split around excluded layers takes its batch range from the shapes it has
+        seen, and rebuilds (tens of seconds, frozen video) on a batch size outside it. Run the
+        smallest and largest batch once now, so every later batch (1..32 crops) is in range. The
+        engines are cached in models/.trt_cache, so this is slow only the first time."""
+        if not self.batchable:
+            return
+        t = time.perf_counter()
+        ins = self.session.get_inputs()
+        for n in (1, 32):
+            feeds = {}
+            for i in ins:
+                shape = [n] + [d if isinstance(d, int) else 1 for d in i.shape[1:]]
+                feeds[i.name] = np.zeros(shape, input_dtype(i))
+            self.session.run(None, feeds)
+        print(f"[model] {Path(model).stem}: TensorRT ready for 1-32 crops in {time.perf_counter() - t:.1f}s", flush=True)
 
     def _warmup(self):
         blank = np.zeros((self.size, self.size, 3), np.uint8)
