@@ -53,6 +53,7 @@ def setup_env():
     os.environ.setdefault("MAGIC_SETTINGS", str(DATA / "settings.json"))
     os.environ.setdefault("MAGIC_DATA", str(DATA / "data"))
     os.environ["MAGIC_OPEN_BROWSER"] = "0"
+    os.environ.setdefault("MAGIC_BATCH_MAX", "1")    # one stream: TensorRT engines for one face at a time
     os.environ.pop("MAGIC_SESSION_SECRET", None)      # the desktop app is never the hosted service
     os.environ["MAGIC_HOST"] = "127.0.0.1"
     if str(ROOT) not in sys.path:

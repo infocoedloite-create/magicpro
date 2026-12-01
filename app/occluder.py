@@ -19,7 +19,11 @@ STD = np.array([0.229, 0.224, 0.225], np.float32)
 
 class FaceOccluder:
     def __init__(self, path):
-        self.session = create_session(path, use_trt=False)
+        # TensorRT FP16 when available: the same mask (max difference 0.004 of 1 against full
+        # precision on test faces), 2.3x faster (1.9 -> 0.8 ms on a Blackwell GPU)
+        import onnxruntime as ort
+        name = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).get_inputs()[0].name
+        self.session = create_session(path, trt_shapes={name: ((1, 3, SIZE, SIZE),) * 3})
         self.input_name = self.session.get_inputs()[0].name
         self.provider = self.session.get_providers()[0]
         self.template = ((template("arcface_128", SIZE) - SIZE / 2) * ZOOM + SIZE / 2).astype(np.float32)

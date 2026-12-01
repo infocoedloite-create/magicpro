@@ -105,7 +105,8 @@
     $("#b-setup").textContent = S.state === "error" ? "Try again" : "Start setup";
     $("#setup-title").textContent = S.state === "error" ? "Setup stopped" : "Setting up Magic Pro";
     // customers see only a stage name and a percentage, never file, model or package names
-    const stage = { runtime: "Installing the graphics engine", models: "Downloading the application files", done: "Ready" }[S.phase] || "Preparing";
+    const stage = { runtime: "Installing the graphics engine", models: "Downloading the application files",
+                    speedup: "Optimizing for your graphics card (one time, a few minutes)", done: "Ready" }[S.phase] || "Preparing";
     const pct = Math.round((S.overall ?? S.progress ?? 0) * 100);
     $("#setup-step").textContent = S.error ? "Setup couldn't finish. Check your internet connection and try again." : stage;
     $("#setup-step").style.color = S.error ? "var(--bad)" : "";

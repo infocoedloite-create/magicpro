@@ -37,6 +37,8 @@ frame = np.zeros((1080, 1920, 3), np.uint8)
 timed("detector (det_10g)", lambda: e.detector.detect(frame))
 timed("recognizer (w600k_r50)", lambda: e.recognizer)
 timed("landmarks (2d106det)", lambda: e.landmarks and e.landmarks.detect(frame, np.array([760, 340, 1160, 840], np.float32)))
+timed("occluder (faceocc)", lambda: e.occluder and e.occluder.visible(frame, np.array(
+    [[880, 520], [1040, 520], [960, 610], [895, 700], [1025, 700]], np.float32)))
 for name in sorted(p.stem for p in config.SWAPPERS.glob("*.onnx")):
     timed(f"swapper {name}", lambda n=name: e._get(e._swappers, config.SWAPPERS, FaceSwapper, n))
 for name in sorted(p.stem for p in config.ENHANCERS.glob("*.onnx")):

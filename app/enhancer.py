@@ -9,6 +9,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import config
 from .align import estimate_affine, template, warp_face
 from .batcher import Batcher
 from .blending import box_mask, paste_back
@@ -67,8 +68,9 @@ class FaceEnhancer:
             # PSNR against full precision): TensorRT FP16 is fine for that file
             use_trt = bool(json.loads(side.read_text()).get("tensorrt_fp16", use_trt))
         if batched.exists():
+            top = config.BATCH_MAX
             self.session = create_session(batched, use_trt=use_trt, trt_shapes={
-                "input": ((1, 3, 512, 512), (8, 3, 512, 512), (16, 3, 512, 512))})
+                "input": ((1, 3, 512, 512), (min(8, top), 3, 512, 512), (top, 3, 512, 512))})
         else:
             self.session = create_session(self.path, use_trt=use_trt)
         ins = self.session.get_inputs()
@@ -80,8 +82,8 @@ class FaceEnhancer:
         self.template = template("ffhq", self.size)
         self.out_name = self.session.get_outputs()[0].name
         self.provider = self.session.get_providers()[0]
-        batchable = not isinstance(self.img_in.shape[0], int) and not self.extra
-        self._batcher = Batcher(self._run_batch, max_items=16, name=f"batch-{self.name}") if batchable else None
+        batchable = not isinstance(self.img_in.shape[0], int) and not self.extra and config.BATCH_MAX > 1
+        self._batcher = Batcher(self._run_batch, max_items=config.BATCH_MAX, name=f"batch-{self.name}") if batchable else None
         self._run(np.zeros((self.size, self.size, 3), np.uint8), 0.7)
 
     def _run_batch(self, xs):

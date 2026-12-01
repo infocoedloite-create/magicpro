@@ -19,6 +19,7 @@ from . import config
 
 _preloaded = False
 _trt_ok = False
+_dll_dirs = []
 _fp16 = None
 _fp16_lock = threading.Lock()
 
@@ -76,21 +77,28 @@ def _preload():
             print(f"[onnx] preload_dlls failed: {e}")
     if config.USE_TENSORRT == "0":
         return
-    for site in __import__("site").getsitepackages():
-        libdir = os.path.join(site, "tensorrt_libs")
+    dirs = [str(config.TRT_LIBS)] + [os.path.join(s, "tensorrt_libs") for s in __import__("site").getsitepackages()]
+    for libdir in dirs:
         if not os.path.isdir(libdir):
             continue
         try:
+            if os.name == "nt":
+                # TensorRT loads its builder data DLL from its own folder by name
+                _dll_dirs.append(os.add_dll_directory(libdir))
+                os.environ["PATH"] = libdir + os.pathsep + os.environ.get("PATH", "")
+            loaded = set()
             for name in ("libnvinfer.so.10", "libnvinfer_plugin.so.10", "libnvonnxparser.so.10",
                          "nvinfer_10.dll", "nvinfer_plugin_10.dll", "nvonnxparser_10.dll"):
                 hits = glob.glob(os.path.join(libdir, name))
                 if hits:
                     ctypes.CDLL(hits[0], mode=getattr(ctypes, "RTLD_GLOBAL", 0))
-                    _trt_ok = True
+                    loaded.add(name.replace("lib", "").split(".")[0].split("_10")[0])
+            _trt_ok = {"nvinfer", "nvonnxparser"} <= loaded
         except OSError as e:
             print(f"[onnx] TensorRT libraries found but could not load: {e}")
             _trt_ok = False
-        break
+        if _trt_ok:
+            break
 
 
 def tensorrt_available():
@@ -130,9 +138,71 @@ def trt_profile(shapes):
     return {"trt_profile_min_shapes": fmt(0), "trt_profile_opt_shapes": fmt(1), "trt_profile_max_shapes": fmt(2)}
 
 
+def _trt_failed_file():
+    return config.TRT_CACHE / "trt_failed.txt"
+
+
+def _trt_failed():
+    try:
+        return set(_trt_failed_file().read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
+
+
+class TrtFallback:
+    """A TensorRT session that turns into a plain CUDA one if TensorRT can't build its engine (seen
+    with Face clarity HD on a 4 GB card: "failed to create engine"). The model is remembered in
+    models/.trt_cache/trt_failed.txt, so later starts go straight to CUDA. Same run() interface."""
+
+    def __init__(self, session, rebuild, name):
+        self.session, self._rebuild, self.name = session, rebuild, name
+        self._lock = threading.Lock()
+
+    def __getattr__(self, item):
+        return getattr(self.session, item)
+
+    def fail(self, e):
+        """TensorRT failed for this model: remember it, and from now on a plain CUDA session."""
+        print(f"[onnx] {self.name}: TensorRT couldn't build it ({str(e)[:120]}); using CUDA", flush=True)
+        try:
+            f = _trt_failed_file()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            with open(f, "a", encoding="utf-8") as fh:
+                fh.write(self.name + "\n")
+        except OSError:
+            pass
+        self.session = self._rebuild()
+        return self.session
+
+    def run(self, *args, **kw):
+        try:
+            return self.session.run(*args, **kw)
+        except Exception as e:  # noqa: BLE001
+            with self._lock:
+                if self.session.get_providers()[0] != "TensorrtExecutionProvider":
+                    raise
+                self.fail(e)
+            return self.session.run(*args, **kw)
+
+
 def create_session(path, trt_shapes=None, use_trt=True, fp16=True):
     """fp16=False keeps TensorRT in FP32: required for InSwapper, whose identity (style) layers
-    lose the source identity in FP16 (measured: similarity to source 0.06 instead of 0.63)."""
+    lose the source identity in FP16 (measured: similarity to source 0.06 instead of 0.63).
+    With TensorRT, a model whose engine can't be built falls back to CUDA (TrtFallback)."""
+    name = os.path.splitext(os.path.basename(str(path)))[0]
+    use_trt = use_trt and name not in _trt_failed() and tensorrt_available()
+    if not use_trt:
+        return _session(path, trt_shapes, False, fp16)
+    try:
+        session = _session(path, trt_shapes, True, fp16)    # fixed-size models build their engine here
+    except Exception as e:  # noqa: BLE001
+        return TrtFallback(None, lambda: _session(path, trt_shapes, False, fp16), name).fail(e)
+    if session.get_providers()[0] == "TensorrtExecutionProvider":
+        return TrtFallback(session, lambda: _session(path, trt_shapes, False, fp16), name)
+    return session
+
+
+def _session(path, trt_shapes=None, use_trt=True, fp16=True):
     so = ort.SessionOptions()
     so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     so.log_severity_level = 3

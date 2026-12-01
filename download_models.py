@@ -21,8 +21,13 @@ FILES = {
 # desktop installer from deploy/launcher/downloads/models/ (copy it there before a website deploy).
 SITES = ("https://magicpro-desk.nacgenai.in", "https://magicpro.nacgenai.in")
 FILES[ROOT / "occluder" / "faceocc.onnx"] = [f"{s}/dl/models/faceocc.onnx" for s in SITES]
+# Desktop GPU speed-up only (RTX cards, desktop/setup.py): GFPGAN 1.4 re-exported to stay correct in
+# TensorRT FP16 (tools/export_gfpgan_batched.py; 48 dB PSNR against full precision). The app uses it
+# instead of enhancers/gfpgan_1.4.onnx when it is there (app/enhancer.py).
+SPEEDUP_FILES = {ROOT / "batched" / "gfpgan_1.4.onnx": [f"{s}/dl/models/gfpgan_1.4_trt.onnx" for s in SITES]}
 # Files we host ourselves are checked against their SHA-256, so a broken or altered download is refused.
-SHA256 = {ROOT / "occluder" / "faceocc.onnx": "a8817f768a5762211686c1a2ad1d7ca5cfda5a235967805f8f8f7c63e37c30c7"}
+SHA256 = {ROOT / "occluder" / "faceocc.onnx": "a8817f768a5762211686c1a2ad1d7ca5cfda5a235967805f8f8f7c63e37c30c7",
+          ROOT / "batched" / "gfpgan_1.4.onnx": "04ecea60a008875326f775630278c35e02e4e83c0ca6d5d2f0914d8526ad0160"}
 BUFFALO = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"
 
 

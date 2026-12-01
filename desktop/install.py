@@ -25,7 +25,8 @@ def main():
 
     # Only a stage name and a percentage ever reach the installer window: never a file name, a
     # package name, a model name, a size or a speed. Full detail goes to the on-disk log for support.
-    STAGE = {"runtime": "Installing the graphics engine", "models": "Downloading the application files"}
+    STAGE = {"runtime": "Installing the graphics engine", "models": "Downloading the application files",
+             "speedup": "Optimizing for your graphics card"}
     last = [-1]
 
     def show(pct, stage):
@@ -52,9 +53,11 @@ def main():
         return 0
     for attempt in (1, 2):
         try:
+            st._set(plan=S.pending_phases())
             if not S.runtime_installed():
                 st._install_runtime()
             st._download_models()
+            st.speedup()                      # optional: never fails the install
             show(100, "Ready")
             return 0
         except Exception as e:  # noqa: BLE001  the message goes to the on-disk log, not the window

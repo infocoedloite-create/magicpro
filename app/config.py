@@ -16,8 +16,13 @@ SETTINGS_FILE = Path(os.environ.get("MAGIC_SETTINGS", ROOT / "settings.json"))
 
 GPU_ID = int(os.environ.get("MAGIC_GPU", "0"))
 # TensorRT FP16 (2-3x faster on RTX) is used automatically when its libraries are installed
-# (pip tensorrt-cu12-libs); MAGIC_TRT=0 turns it off. Engines are cached in models/.trt_cache.
+# (pip tensorrt-cu12-libs, or models/tensorrt, where the desktop app puts them: desktop/tensorrt.py);
+# MAGIC_TRT=0 turns it off. Engines are cached in models/.trt_cache.
 USE_TENSORRT = os.environ.get("MAGIC_TRT", "auto")
+TRT_LIBS = Path(os.environ.get("MAGIC_TRT_LIBS", MODELS / "tensorrt"))
+# Most faces one GPU call handles together (many streams on a server; the desktop app has one stream
+# and sets 1: smaller TensorRT engines, built faster, and no batching thread)
+BATCH_MAX = max(1, int(os.environ.get("MAGIC_BATCH_MAX", "16")))
 HOST = os.environ.get("MAGIC_HOST", "127.0.0.1")
 PORT = int(os.environ.get("MAGIC_PORT", "7860"))
 
